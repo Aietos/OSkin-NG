@@ -160,24 +160,6 @@ namespace stl {
         return nullptr;
     }
 
-    inline void RemoveDuplicatesInJsonArray(rapidjson::Value& json_array, rapidjson::Value::AllocatorType& allocator) {
-        if (!json_array.IsArray()) return;
-
-        std::unordered_set<std::string_view> seen;
-        rapidjson::Value uniqueArray(rapidjson::kArrayType);
-
-        for (auto& item : json_array.GetArray()) {
-            if (item.IsString()) {
-                if (const std::string_view strValue{item.GetString()};
-                    strValue.data() && seen.insert(strValue).second) {
-                    uniqueArray.PushBack(item, allocator);
-                }
-            }
-        }
-
-        json_array.Swap(uniqueArray);
-    }
-
     class FilePtrManager {
     public:
         explicit FilePtrManager(const char* path, const char* mode = "rb") noexcept;

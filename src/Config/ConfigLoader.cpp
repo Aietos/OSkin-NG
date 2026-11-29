@@ -5,6 +5,7 @@
 namespace {
     constexpr auto SchemaPath{"Data/SKSE/Plugins/OSkin_skinDistributionConfig_schema.json"};
     constexpr auto ConfigPath{"Data/SKSE/Plugins/OSkin_skinDistributionConfig.json"};
+    constexpr auto SettingsPath{"Data/SKSE/Plugins/OSkin/OSkin_Settings.json"};
     constexpr auto IncludesDir{"Data/SKSE/Plugins/OSkin/oskin_includes"};
     constexpr auto RemoveKey{"remove"};
     constexpr auto RulesKey{"skinRules"};
@@ -16,10 +17,10 @@ namespace {
         kNamed,
         kFormIDSkins,  // {"plugin": {"FormID": skins}}
         kFormIDList,   // {"plugin": ["FormID", ...]}
-        kValue         // a bool, a string or a number, only the master config sets it
+        kValue         // a bool, a string or a number, only the master config and the settings file set it
     };
 
-    constexpr std::array<std::pair<std::string_view, KeyShape>, 7> KeyShapes{{
+    constexpr std::array<std::pair<std::string_view, KeyShape>, 9> KeyShapes{{
         {"skinRules"sv, KeyShape::kNamed},
         {"blacklistedSkinsFromRandomDistribution"sv, KeyShape::kList},
         {"blacklistedSkinsShowInMenu"sv, KeyShape::kValue},
@@ -27,6 +28,8 @@ namespace {
         {"menuHotkey"sv, KeyShape::kValue},
         {"disableSkinDistribution"sv, KeyShape::kValue},
         {"playerFollowsRules"sv, KeyShape::kValue},
+        {"ownTexturesGetSkins"sv, KeyShape::kValue},
+        {"excludedNpcsGetSkins"sv, KeyShape::kValue},
     }};
 
     std::optional<KeyShape> GetKeyShape(const std::string_view a_key) {
@@ -408,7 +411,7 @@ namespace {
             }
 
             if (*shape == KeyShape::kValue) {
-                logger::warn("{}: ignoring key '{}', only the master config can set it", a_name, key);
+                logger::warn("{}: ignoring key '{}', an include file can't set it", a_name, key);
                 continue;
             }
 
@@ -600,28 +603,105 @@ namespace {
         return std::nullopt;
     }
 
-    std::optional<std::string> WriteMasterValue(const char* a_key,
-                                                const std::function<rapidjson::Value(Allocator&)>& a_value) {
+    // A broken settings file or key is left out, so the config still loads and the Settings tab writes a good file
+    // False when there's no settings file
+    bool ReadSettings(const rapidjson::Document& a_schemaDocument, rapidjson::Document& a_settings, const bool a_log) {
+        a_settings.SetObject();
+
+        if (!fs::exists(SettingsPath)) return false;
+
+        const auto name{FileName(SettingsPath)};
+        rapidjson::Document file;
+
+        if (ReadJsonFile(SettingsPath, file) || !file.IsObject()) {
+            if (a_log) {
+                logger::warn("{} can't be read, its settings are ignored", name);
+            }
+
+            return true;
+        }
+
+        auto& allocator{a_settings.GetAllocator()};
+
+        for (const auto& member : file.GetObj()) {
+            const auto key{View(member.name)};
+
+            if (GetKeyShape(key) != KeyShape::kValue) {
+                if (a_log) {
+                    logger::warn("{}: ignoring key '{}', it only holds what the Settings tab sets", name, key);
+                }
+
+                continue;
+            }
+
+            rapidjson::Document single;
+
+            single.SetObject();
+            single.AddMember(Copy(member.name, single.GetAllocator()), Copy(member.value, single.GetAllocator()),
+                             single.GetAllocator());
+
+            if (Validate(a_schemaDocument, single, name)) {
+                if (a_log) {
+                    logger::warn("{}: ignoring key '{}', its value doesn't match the schema", name, key);
+                }
+
+                continue;
+            }
+
+            a_settings.AddMember(Copy(member.name, allocator), Copy(member.value, allocator), allocator);
+        }
+
+        return true;
+    }
+
+    // The settings file isn't shipped, the game creates it, so updating OSkin never replaces it
+    std::optional<std::string> WriteSetting(const char* a_key,
+                                            const std::function<rapidjson::Value(Allocator&)>& a_value) {
+        const auto name{FileName(SettingsPath)};
         rapidjson::Document schemaDocument;
-        rapidjson::Document master;
+        rapidjson::Document settings;
 
         if (auto error{ReadJsonFile(SchemaPath, schemaDocument)}) return error;
 
-        if (auto error{ReadJsonFile(ConfigPath, master)}) return error;
+        ReadSettings(schemaDocument, settings, true);
 
-        if (!master.IsObject()) return "OSkin_skinDistributionConfig.json is not a JSON object";
+        auto& allocator{settings.GetAllocator()};
 
-        auto& allocator{master.GetAllocator()};
-
-        if (const auto member{master.FindMember(a_key)}; member != master.MemberEnd()) {
+        if (const auto member{settings.FindMember(a_key)}; member != settings.MemberEnd()) {
             member->value = a_value(allocator);
         } else {
-            master.AddMember(rapidjson::Value{a_key, allocator}, a_value(allocator), allocator);
+            settings.AddMember(rapidjson::Value{a_key, allocator}, a_value(allocator), allocator);
         }
 
-        if (auto error{Validate(schemaDocument, master, FileName(ConfigPath))}) return error;
+        if (auto error{Validate(schemaDocument, settings, name)}) return error;
 
-        return WriteJsonFile(ConfigPath, master);
+        if (const auto folder{fs::path{SettingsPath}.parent_path()}; !fs::is_directory(folder)) {
+            if (std::error_code error; !fs::create_directories(folder, error)) {
+                return std::format("Couldn't create the folder {}: {}", DisplayPath(folder), error.message());
+            }
+        }
+
+        return WriteJsonFile(SettingsPath, settings);
+    }
+
+    void MergeSettings(const rapidjson::Document& a_schemaDocument, rapidjson::Document& a_config, const bool a_log) {
+        rapidjson::Document settings;
+
+        if (!ReadSettings(a_schemaDocument, settings, a_log)) return;
+
+        auto& allocator{a_config.GetAllocator()};
+
+        for (auto member{settings.MemberBegin()}; member != settings.MemberEnd(); ++member) {
+            if (const auto target{a_config.FindMember(member->name)}; target != a_config.MemberEnd()) {
+                target->value.CopyFrom(member->value, allocator);
+            } else {
+                a_config.AddMember(Copy(member->name, allocator), Copy(member->value, allocator), allocator);
+            }
+        }
+
+        if (a_log) {
+            logger::info("Read the settings from {}", SettingsPath);
+        }
     }
 
     rapidjson::Value StringValue(const std::string_view a_text) {
@@ -725,6 +805,8 @@ namespace {
         if (a_sources) {
             RecordSources(a_config, FileName(ConfigPath), *a_sources);
         }
+
+        MergeSettings(schemaDocument, a_config, a_log);
 
         std::vector<IncludeFile> includeFiles;
 
@@ -1261,24 +1343,24 @@ std::optional<std::string> Parser::RemoveRule(const std::string_view a_name) {
     });
 }
 
-std::optional<std::string> Parser::SetMasterConfigValue(const char* a_key, const bool a_value) {
-    logger::info("Setting {} to {} in {}", a_key, a_value, ConfigPath);
+std::optional<std::string> Parser::SaveSettingBool(const char* a_key, const bool a_value) {
+    logger::info("Setting {} to {} in {}", a_key, a_value, SettingsPath);
 
-    return WriteMasterValue(a_key, [=](Allocator&) { return rapidjson::Value{a_value}; });
+    return WriteSetting(a_key, [=](Allocator&) { return rapidjson::Value{a_value}; });
 }
 
-std::optional<std::string> Parser::SetMasterConfigValue(const char* a_key, const std::string_view a_value) {
-    logger::info("Setting {} to \"{}\" in {}", a_key, a_value, ConfigPath);
+std::optional<std::string> Parser::SaveSettingText(const char* a_key, const std::string_view a_value) {
+    logger::info("Setting {} to \"{}\" in {}", a_key, a_value, SettingsPath);
 
-    return WriteMasterValue(a_key, [=](Allocator& a_allocator) {
+    return WriteSetting(a_key, [=](Allocator& a_allocator) {
         return rapidjson::Value{a_value.data(), static_cast<rapidjson::SizeType>(a_value.size()), a_allocator};
     });
 }
 
-std::optional<std::string> Parser::SetMasterConfigNumber(const char* a_key, const std::int64_t a_value) {
-    logger::info("Setting {} to {} in {}", a_key, a_value, ConfigPath);
+std::optional<std::string> Parser::SaveSettingNumber(const char* a_key, const std::int64_t a_value) {
+    logger::info("Setting {} to {} in {}", a_key, a_value, SettingsPath);
 
-    return WriteMasterValue(a_key, [=](Allocator&) { return rapidjson::Value{a_value}; });
+    return WriteSetting(a_key, [=](Allocator&) { return rapidjson::Value{a_value}; });
 }
 
 std::optional<std::string> Parser::SaveMix(const std::string_view a_name, const MixParts& a_parts) {
@@ -1298,7 +1380,10 @@ std::optional<std::string> Parser::SaveMix(const std::string_view a_name, const 
                                           {"specular", &a_parts.specular},
                                           {"head", &a_parts.head},
                                           {"headNormal", &a_parts.headNormal},
-                                          {"teeth", &a_parts.teeth}}) {
+                                          {"teeth", &a_parts.teeth},
+                                          {"ears", &a_parts.ears},
+                                          {"femaleGenitals", &a_parts.femaleGenitals},
+                                          {"maleGenitals", &a_parts.maleGenitals}}) {
             if (!pack->empty()) {
                 mix.AddMember(rapidjson::StringRef(field), text(*pack), allocator);
             }

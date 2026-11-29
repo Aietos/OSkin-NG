@@ -32,6 +32,12 @@ namespace UI::PreviewPanel {
 
     bool IsLoading(RE::Actor* a_actor);
 
+    // The preview's copy of the actor when it shows one, or the actor
+    RE::Actor* GetShownActor(RE::Actor* a_actor);
+
+    // Whether the preview shows them undressed, so what isn't on their body isn't just under clothes
+    bool IsUndressed(RE::Actor* a_actor);
+
     std::vector<Widgets::ControlHint> GetHints(RE::Actor* a_actor);
 
     void Apply(RE::Actor* a_actor, const std::function<void()>& a_apply);

@@ -96,9 +96,20 @@ void Parser::Config::Process() {
 
     ProcessDisableSkinDistribution();
 
-    if (const auto key{document.FindMember("playerFollowsRules")}; key != document.MemberEnd() && key->value.IsBool()) {
-        playerFollowsRules = key->value.GetBool();
+    for (auto& [key, flag] : {std::pair{"playerFollowsRules", &playerFollowsRules},
+                              {OwnTexturesKey, &ownTexturesGetSkins},
+                              {ExcludedNpcsKey, &excludedNpcsGetSkins}}) {
+        if (const auto member{document.FindMember(key)}; member != document.MemberEnd() && member->value.IsBool()) {
+            *flag = member->value.GetBool();
+        }
     }
+
+    const auto describe = [](const bool a_getSkins) {
+        return a_getSkins ? "get skins like any NPC" : "only get skins from rules that list them under NPCs";
+    };
+
+    logger::info("NPCs with their own skin textures {}, excluded NPCs {}", describe(ownTexturesGetSkins),
+                 describe(excludedNpcsGetSkins));
 
     ProcessSkins();
     ProcessRules();
@@ -133,6 +144,8 @@ Parser::Rule Parser::ParseRule(const std::string_view a_name, const rapidjson::V
     for (auto& [key, list] : {std::pair{"race", &rule.races},
                               {"class", &rule.classes},
                               {"faction", &rule.factions},
+                              {"keyword", &rule.keywords},
+                              {"voiceType", &rule.voiceTypes},
                               {"plugin", &rule.plugins},
                               {"obodyPreset", &rule.presets},
                               {"skins", &rule.skins},
@@ -297,8 +310,9 @@ void Parser::Config::ProcessSkins() {
 
             Skin::Mix mix{.name = std::string{name}, .base = pack("base")};
 
-            if (!mix.base) {
-                logger::warn("The mix {} has no base pack, it's ignored", name);
+            // Only a mix without the key keeps the default skin, one whose base is gone would change only a few parts
+            if (!mix.base && fields.HasMember("base")) {
+                logger::warn("The mix {} is ignored without its base pack", name);
                 continue;
             }
 
@@ -309,8 +323,16 @@ void Parser::Config::ProcessSkins() {
             mix.head = pack("head");
             mix.headNormal = pack("headNormal");
             mix.teeth = pack("teeth");
+            mix.ears = pack("ears");
+            mix.femaleGenitals = pack("femaleGenitals");
+            mix.maleGenitals = pack("maleGenitals");
 
-            logger::info("Mix {} on base {}", name, mix.base->name);
+            if (!mix.SetsAny()) {
+                logger::warn("The mix {} names no packs that exist, it's ignored", name);
+                continue;
+            }
+
+            logger::info("Mix {} on {}", name, mix.base ? "base " + mix.base->name : "their default skin");
             skins.insert_or_assign(Lowercase(name), std::move(mix));
         }
     }
@@ -330,17 +352,29 @@ const Parser::Rule* Parser::Config::FindRule(const std::string_view a_name) cons
     return rule == rules.end() ? nullptr : &*rule;
 }
 
-bool Parser::Config::IsUBESkin(const Skin::Mix& a_skin) { return a_skin.base->ube; }
+bool Parser::Config::IsUBESkin(const Skin::Mix& a_skin) {
+    const auto* const pack{a_skin.SexPack()};
+
+    return pack && pack->ube;
+}
 
 bool Parser::Config::CanGiveSkin(const Skin::Mix& a_skin, const bool a_female, const bool a_ube) const {
-    if (!(a_female ? a_skin.base->female : a_skin.base->male)) return false;
+    const auto* const pack{a_skin.SexPack()};
+
+    // A mix of only teeth, ears or male genitals fits anyone, its files only change the meshes they fit
+    if (!pack) return true;
+
+    if (!(a_female ? pack->female : pack->male)) return false;
 
     // Players have one body installed, so only UBE is checked per NPC
-    return IsUBESkin(a_skin) == a_ube;
+    return pack->ube == a_ube;
 }
 
 bool Parser::Config::HasBodyColor(const Skin::Mix& a_skin, const bool a_female) {
     const auto* const pack{a_skin.diffuse ? a_skin.diffuse : a_skin.base};
+
+    if (!pack) return false;
+
     const auto& report{Skin::PackReport::Get(*pack)};
 
     return (a_female ? report.female : report.male).cells[Skin::PackReport::kBody][Skin::PackReport::kDiffuse].Has();
@@ -355,13 +389,31 @@ bool Parser::Config::IsLeftOutOfAllSkins(const std::string_view a_name) const {
         rules, [=](const Rule& a_rule) { return a_rule.allSkins && HasName(a_rule.exceptSkins, a_name); });
 }
 
+// A pack of only teeth, ears or genitals is a part for a mix or a rule, not a skin to be applied
+bool Parser::Config::IsPartsOnlyPack(const Skin::Mix& a_skin, const bool a_female) {
+    if (!a_skin.base || a_skin.name != a_skin.base->name) return false;
+
+    using namespace Skin::PackReport;
+
+    const auto& report{Get(*a_skin.base)};
+    const auto& side{a_female ? report.female : report.male};
+
+    if (!side.faceDetails.empty() || !side.specials.empty() || !side.beastRaces.empty()) return false;
+
+    for (const auto part : {kBody, kHands, kHead, kVampireHead}) {
+        if (std::ranges::any_of(side.cells[part], &Cell::Has)) return false;
+    }
+
+    return true;
+}
+
 std::vector<const Skin::Mix*> Parser::Config::GetMenuSkins(const bool a_female, const bool a_ube) const {
     const auto show{document.FindMember("blacklistedSkinsShowInMenu")};
     const bool showLeftOut{show == document.MemberEnd() || !show->value.IsBool() || show->value.GetBool()};
     std::vector<const Skin::Mix*> menuSkins;
 
     for (const auto& skin : skins | std::views::values) {
-        if (!CanGiveSkin(skin, a_female, a_ube)) continue;
+        if (!CanGiveSkin(skin, a_female, a_ube) || IsPartsOnlyPack(skin, a_female)) continue;
 
         if (!showLeftOut && IsLeftOutOfAllSkins(skin.name)) continue;
 

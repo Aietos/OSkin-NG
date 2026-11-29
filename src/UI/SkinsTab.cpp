@@ -6,6 +6,7 @@
 #include "STL.h"
 #include "Skin/Body.h"
 #include "Skin/Distribution.h"
+#include "Skin/PackReport.h"
 #include "UI/ConfigEditor.h"
 #include "UI/ConfigTabs.h"
 #include "UI/PreviewPanel.h"
@@ -321,7 +322,7 @@ namespace {
 
             for (const auto* const skin : config->GetMenuSkins(female, ube)) {
                 auto order{UI::Util::MakeNameOrder(skin->name)};
-                const bool mix{skin->name != skin->base->name};
+                const bool mix{!skin->base || skin->name != skin->base->name};
 
                 if (mix) {
                     order.displayName += " " + UI::Translations::Get("oskin_skin_is_mix");
@@ -497,12 +498,50 @@ namespace {
         return path ? path : std::string{};
     }
 
+    void RenderExclusion(const Skin::Distribution::Resolved& a_resolved) {
+        using Exclusion = Skin::Distribution::Exclusion;
+
+        std::vector<std::string> lines;
+
+        switch (a_resolved.byHand ? Exclusion::kNone : a_resolved.exclusion) {
+            case Exclusion::kOwnTextures:
+                lines.push_back(Translate("oskin_sources_own_textures", a_resolved.exclusionDetail));
+                break;
+            case Exclusion::kCotrHead:
+                lines.push_back(Translate("oskin_sources_cotr_head", a_resolved.exclusionDetail));
+                break;
+            case Exclusion::kCotrFace:
+                lines.push_back(Translate("oskin_sources_cotr_face", a_resolved.exclusionDetail));
+                break;
+            case Exclusion::kRsvIgnore:
+                lines.push_back(UI::Translations::Get("oskin_sources_rsv_ignore"));
+                break;
+            case Exclusion::kNone:
+                break;
+        }
+
+        if (a_resolved.paths.cotrHead && a_resolved.any) {
+            lines.push_back(UI::Translations::Get("oskin_sources_cotr_kept"));
+        }
+
+        if (a_resolved.teethIgnored) {
+            lines.push_back(UI::Translations::Get("oskin_sources_teeth_ignore"));
+        }
+
+        for (const auto& line : lines) {
+            VerticalSpace(0.2f);
+            TextColored(kHintText, line);
+        }
+    }
+
     void RenderSources(RE::Actor* a_actor, const Skin::Distribution::Resolved& a_resolved) {
         using Kind = Skin::Distribution::FieldSource::Kind;
 
         constexpr std::array<const char*, Skin::kFieldTotal> fieldLabels{
-            "oskin_mix_diffuse", "oskin_mix_normal",      "oskin_mix_subsurface", "oskin_mix_specular",
-            "oskin_mix_head",    "oskin_mix_head_normal", "oskin_mix_teeth"};
+            "oskin_mix_diffuse",      "oskin_mix_normal", "oskin_mix_subsurface",
+            "oskin_mix_specular",     "oskin_mix_head",   "oskin_mix_head_normal",
+            "oskin_mix_teeth",        "oskin_mix_ears",   "oskin_mix_female_genitals",
+            "oskin_mix_male_genitals"};
 
         const auto& resolved{a_resolved};
         // The random skins aren't a rule of the config, so they aren't counted
@@ -555,7 +594,8 @@ namespace {
             const auto source = [&](const std::string& a_part, const Skin::Distribution::FieldSource& a_source) {
                 switch (a_source.kind) {
                     case Kind::kHandPick:
-                        row(a_part, a_source.pack->name, UI::Translations::Get("oskin_sources_from_hand"), false);
+                        row(a_part, a_source.pack ? a_source.pack->name : gameSkin,
+                            UI::Translations::Get("oskin_sources_from_hand"), !a_source.pack);
                         break;
                     case Kind::kRule:
                         row(a_part, a_source.pack ? a_source.pack->name : gameSkin,
@@ -574,6 +614,18 @@ namespace {
             for (std::size_t field = 0; field < Skin::kFieldTotal; ++field) {
                 const auto label{UI::Translations::Get(fieldLabels[field])};
                 const auto& from{resolved.fields[field]};
+
+                // Few packs have ear or genital textures, so those rows only show when the pack has them
+                const auto hidden = [&](const auto a_isKey) {
+                    return !from.pack || std::ranges::none_of(from.pack->textures | std::views::keys, a_isKey);
+                };
+
+                if ((field == Skin::kEars && hidden(Skin::Packs::IsEarKey)) ||
+                    (field == Skin::kFemaleGenitals && hidden(Skin::Packs::IsFemaleGenitalKey)) ||
+                    (field == Skin::kMaleGenitals && hidden(Skin::Packs::IsMaleGenitalKey))) {
+                    continue;
+                }
+
                 const auto gameNormal{field == Skin::kHeadNormal && from.pack ? GameFaceNormal(a_actor) : ""};
 
                 if (gameNormal.empty()) {
@@ -582,7 +634,7 @@ namespace {
                 }
 
                 // A head normal map only fits its own race, so the pack may have none for this NPC's head
-                const auto* const pack{Skin::FaceNormalPack(resolved.mix, gameNormal)};
+                const auto* const pack{Skin::FaceNormalPack(resolved.mix, gameNormal, resolved.paths)};
 
                 if (!pack) {
                     row(label, gameSkin, Translate("oskin_sources_none_for_race", from.pack->name), true);
@@ -612,6 +664,8 @@ namespace {
             VerticalSpace(0.2f);
             TextColored(kHintText, Translate("oskin_sources_idle", idle));
         }
+
+        RenderExclusion(resolved);
 
         VerticalSpace(0.2f);
         TextColored(kHintText, UI::Translations::Get(resolved.byHand ? "oskin_sources_hand" : "oskin_sources_hint"));
@@ -644,12 +698,21 @@ namespace {
         kHead,
         kHeadNormal,
         kTeeth,
+        kEars,
+        kFemaleGenitals,
+        kMaleGenitals,
         kPartTotal
     };
 
-    constexpr std::array<const char*, kPartTotal> kPartLabels{
-        "oskin_mix_base",     "oskin_mix_diffuse", "oskin_mix_normal",      "oskin_mix_subsurface",
-        "oskin_mix_specular", "oskin_mix_head",    "oskin_mix_head_normal", "oskin_mix_teeth"};
+    // Every part after the base is the Skin::Field one below it
+    static_assert(kPartTotal == Skin::kFieldTotal + 1);
+
+    constexpr std::array<const char*, kPartTotal> kPartLabels{"oskin_mix_base",         "oskin_mix_diffuse",
+                                                              "oskin_mix_normal",       "oskin_mix_subsurface",
+                                                              "oskin_mix_specular",     "oskin_mix_head",
+                                                              "oskin_mix_head_normal",  "oskin_mix_teeth",
+                                                              "oskin_mix_ears",         "oskin_mix_female_genitals",
+                                                              "oskin_mix_male_genitals"};
 
     struct MixDraft {
         RE::FormID actor{0};
@@ -673,10 +736,12 @@ namespace {
 
         const auto name = [](const Skin::Packs::Pack* a_pack) { return a_pack ? a_pack->name : std::string{}; };
 
-        g_mix.parts = {name(skin->base),     name(skin->diffuse), name(skin->normal),     name(skin->subsurface),
-                       name(skin->specular), name(skin->head),    name(skin->headNormal), name(skin->teeth)};
+        g_mix.parts = {name(skin->base),           name(skin->diffuse),     name(skin->normal),
+                       name(skin->subsurface),     name(skin->specular),    name(skin->head),
+                       name(skin->headNormal),     name(skin->teeth),       name(skin->ears),
+                       name(skin->femaleGenitals), name(skin->maleGenitals)};
 
-        if (skin->name != skin->base->name) {
+        if (!skin->base || skin->name != skin->base->name) {
             strncpy_s(g_mix.name, skin->name.c_str(), _TRUNCATE);
         }
     }
@@ -694,12 +759,102 @@ namespace {
                 .specular = find(g_mix.parts[kSpecular]),
                 .head = find(g_mix.parts[kHead]),
                 .headNormal = find(g_mix.parts[kHeadNormal]),
-                .teeth = find(g_mix.parts[kTeeth])};
+                .teeth = find(g_mix.parts[kTeeth]),
+                .ears = find(g_mix.parts[kEars]),
+                .femaleGenitals = find(g_mix.parts[kFemaleGenitals]),
+                .maleGenitals = find(g_mix.parts[kMaleGenitals])};
     }
 
-    bool RenderPartCombo(const Part a_part, const bool a_female, const bool a_ube) {
+    // A pack only shows where it has files, so one with only normal maps isn't offered as a base or for colors
+    bool HasFilesFor(const Skin::Packs::Pack& a_pack, const Part a_part, const bool a_female) {
+        namespace Report = Skin::PackReport;
+
+        const auto& report{Report::Get(a_pack)};
+        const auto& side{a_female ? report.female : report.male};
+        const auto has = [&](const Report::Part a_reportPart, const Report::Channel a_channel) {
+            return side.cells[a_reportPart][a_channel].Has();
+        };
+        const auto onBodyOrHands = [&](const Report::Channel a_channel) {
+            return has(Report::kBody, a_channel) || has(Report::kHands, a_channel);
+        };
+
+        switch (a_part) {
+            case kBase:
+                return has(Report::kBody, Report::kDiffuse);
+            case kDiffuse:
+                return onBodyOrHands(Report::kDiffuse);
+            case kNormal:
+                return onBodyOrHands(Report::kNormal);
+            case kSubsurface:
+                return onBodyOrHands(Report::kSubsurface);
+            case kSpecular:
+                return onBodyOrHands(Report::kSpecular);
+            case kHead:
+                if (!side.faceDetails.empty()) return true;
+
+                for (std::size_t i{0}; i < Report::kChannelTotal; ++i) {
+                    const auto channel{static_cast<Report::Channel>(i)};
+
+                    if (has(Report::kHead, channel) || has(Report::kVampireHead, channel)) return true;
+                }
+
+                return false;
+            case kHeadNormal:
+                return has(Report::kHead, Report::kNormal) || has(Report::kVampireHead, Report::kNormal);
+            case kTeeth:
+                return std::ranges::any_of(a_pack.textures | std::views::keys,
+                                           [](const std::string& a_key) { return a_key.starts_with("mouth\\"); });
+            case kEars:
+                return std::ranges::any_of(a_pack.textures | std::views::keys, Skin::Packs::IsEarKey);
+            case kFemaleGenitals:
+                return std::ranges::any_of(a_pack.textures | std::views::keys, Skin::Packs::IsFemaleGenitalKey);
+            case kMaleGenitals:
+                return std::ranges::any_of(a_pack.textures | std::views::keys, Skin::Packs::IsMaleGenitalKey);
+            case kPartTotal:
+                break;
+        }
+
+        return false;
+    }
+
+    // The genital meshes a character wears, read again only when their 3D may have changed
+    struct WornGenitals {
+        RE::FormID actor{0};
+        const RE::NiAVObject* root{nullptr};
+        std::uint64_t applyCount{0};
+        bool undressed{false};
+        bool read{false};
+        std::vector<std::string> female;
+        std::vector<std::string> male;
+    };
+
+    WornGenitals g_worn;
+
+    const WornGenitals& GetWornGenitals(RE::Actor* a_actor) {
+        auto* const shown{UI::PreviewPanel::GetShownActor(a_actor)};
+        const auto* const root{shown->Get3D(false)};
+        const auto applyCount{Skin::GetApplyCount()};
+        const bool undressed{UI::PreviewPanel::IsUndressed(a_actor)};
+
+        if (g_worn.read && g_worn.actor == shown->GetFormID() && g_worn.root == root &&
+            g_worn.applyCount == applyCount && g_worn.undressed == undressed) {
+            return g_worn;
+        }
+
+        g_worn = {.actor = shown->GetFormID(),
+                  .root = root,
+                  .applyCount = applyCount,
+                  .undressed = undressed,
+                  .read = true,
+                  .female = Skin::WornKeys(shown, Skin::Packs::IsFemaleGenitalKey),
+                  .male = Skin::WornKeys(shown, Skin::Packs::IsMaleGenitalKey)};
+
+        return g_worn;
+    }
+
+    bool RenderPartCombo(const Part a_part, RE::Actor* a_actor, const bool a_female, const bool a_ube) {
         const auto config{Parser::JSONParser::GetInstance().GetConfig()};
-        const auto none{UI::Translations::Get(a_part == kBase ? "oskin_mix_pick_base" : "oskin_mix_from_base")};
+        const auto none{UI::Translations::Get(a_part == kBase ? "oskin_mix_game_base" : "oskin_mix_from_base")};
         auto& value{g_mix.parts[a_part]};
         bool changed{false};
 
@@ -722,24 +877,40 @@ namespace {
 
         if (!open) return false;
 
-        if (a_part != kBase && ImGuiMCP::Selectable(none.c_str(), value.empty())) {
+        if (ImGuiMCP::Selectable(none.c_str(), value.empty())) {
             value.clear();
             changed = true;
         }
 
+        // Genitals come in many meshes (SOS styles, TRX for men and futa, BHUNP), so only the packs with a file for
+        // one they wear are listed. Their meshes only show while they're undressed
+        const bool genitals{a_part == kFemaleGenitals || a_part == kMaleGenitals};
+        static const std::vector<std::string> nothing;
+        const auto* const wornGenitals{genitals ? &GetWornGenitals(a_actor) : nullptr};
+        const auto& worn{!wornGenitals               ? nothing
+                         : a_part == kFemaleGenitals ? wornGenitals->female
+                                                     : wornGenitals->male};
+        const auto* const base{a_actor->GetActorBase()};
+        const float weight{base ? base->weight : 0.0f};
+
+        if (wornGenitals && worn.empty() && !wornGenitals->undressed) {
+            TextColored(kHintText, UI::Translations::Get("oskin_mix_no_genitals"));
+        }
+
+        const auto fitsWorn = [&](const Skin::Packs::Pack& a_pack) {
+            return std::ranges::any_of(
+                worn, [&](const std::string& a_key) { return Skin::Packs::Find(a_pack, a_key, weight) != nullptr; });
+        };
+
         for (const auto& pack : Skin::Packs::GetAll()) {
             const auto* const skin{config->FindSkin(pack.name)};
 
-            // The mouth is the same for both sexes and bodies, so a teeth pack may have no female or male files
-            if (a_part == kTeeth) {
-                const bool mouth{std::ranges::any_of(pack.textures | std::views::keys, [](const std::string& a_key) {
-                    return a_key.starts_with("mouth\\");
-                })};
+            // Teeth and ears are the same for both sexes and bodies, and women can have male genitals (futa)
+            const bool anySex{a_part == kTeeth || a_part == kEars || a_part == kMaleGenitals};
 
-                if (!mouth) continue;
-            } else if (!skin || !config->CanGiveSkin(*skin, a_female, a_ube)) {
-                continue;
-            }
+            if (!anySex && (!skin || !config->CanGiveSkin(*skin, a_female, a_ube))) continue;
+
+            if (!HasFilesFor(pack, a_part, a_female) || (genitals && !fitsWorn(pack))) continue;
 
             if (ImGuiMCP::Selectable(pack.name.c_str(), stl::cmp(pack.name, value))) {
                 value = pack.name;
@@ -769,9 +940,10 @@ namespace {
             return;
         }
 
-        const Parser::MixParts parts{g_mix.parts[kBase],       g_mix.parts[kDiffuse],  g_mix.parts[kNormal],
-                                     g_mix.parts[kSubsurface], g_mix.parts[kSpecular], g_mix.parts[kHead],
-                                     g_mix.parts[kHeadNormal], g_mix.parts[kTeeth]};
+        const Parser::MixParts parts{g_mix.parts[kBase],           g_mix.parts[kDiffuse],     g_mix.parts[kNormal],
+                                     g_mix.parts[kSubsurface],     g_mix.parts[kSpecular],    g_mix.parts[kHead],
+                                     g_mix.parts[kHeadNormal],     g_mix.parts[kTeeth],       g_mix.parts[kEars],
+                                     g_mix.parts[kFemaleGenitals], g_mix.parts[kMaleGenitals]};
 
         if (const auto error{Parser::SaveMix(name, parts)}) {
             g_mix.message = UI::Translations::Get("oskin_mix_save_failed") + " " + *error;
@@ -805,10 +977,27 @@ namespace {
         ImGuiMCP::Spacing();
 
         for (std::size_t part = 0; part < kPartTotal; ++part) {
-            changed |= RenderPartCombo(static_cast<Part>(part), female, Skin::IsUBE(a_actor));
+            if (part == kFemaleGenitals && !female) continue;
+
+            // A part already in the mix stays, so it can be cleared
+            if (part != kBase && g_mix.parts[part].empty() && !Skin::HasPacksFor(static_cast<Skin::Field>(part - 1))) {
+                continue;
+            }
+
+            // Undressed without such genitals, they have none (a woman without a futa add-on, an SFW setup)
+            if ((part == kFemaleGenitals || part == kMaleGenitals) && g_mix.parts[part].empty()) {
+                const auto& worn{GetWornGenitals(a_actor)};
+
+                if (worn.undressed && (part == kFemaleGenitals ? worn.female : worn.male).empty()) continue;
+            }
+
+            changed |= RenderPartCombo(static_cast<Part>(part), a_actor, female, Skin::IsUBE(a_actor));
         }
 
-        if (changed && !g_mix.parts[kBase].empty()) {
+        // The base may be the game's skin, so a draft with no pack shows the game's skin rather than their own
+        const bool anyPack{std::ranges::any_of(g_mix.parts, [](const std::string& a_pack) { return !a_pack.empty(); })};
+
+        if (changed) {
             UI::PreviewPanel::Hover(a_actor, Skin::Distribution::SetDraftMix(DraftToMix()), std::nullopt);
         }
 
@@ -822,13 +1011,13 @@ namespace {
         const std::string name{UI::Util::TrimWhitespace(g_mix.name)};
         const auto config{Parser::JSONParser::GetInstance().GetConfig()};
         const auto* const existing{name.empty() ? nullptr : config->FindSkin(name)};
-        const bool replaces{existing && existing->name != existing->base->name};
+        const bool replaces{existing && (!existing->base || existing->name != existing->base->name)};
         const auto saveLabel{UI::Translations::Get(replaces ? "oskin_mix_replace" : "oskin_mix_save")};
 
         ImGuiMCP::Spacing();
         ImGuiMCP::SetCursorPosX((ImGuiMCP::GetWindowSize().x - ButtonWidth(saveLabel)) * 0.5f);
 
-        if (ButtonWithTooltip(saveLabel.c_str(), !g_mix.parts[kBase].empty(),
+        if (ButtonWithTooltip(saveLabel.c_str(), anyPack,
                               UI::Translations::Get(replaces ? "oskin_mix_replace_hint" : "oskin_mix_save_hint"))) {
             SaveMix(a_actor);
         }
@@ -874,7 +1063,7 @@ bool UI::SkinsTab::Render(RE::Actor* a_actor) {
     const auto resolved{Skin::Distribution::Resolve(a_actor, handPick)};
     const auto shown{UI::PreviewPanel::GetShownSkin(a_actor)};
 
-    const std::string current{handPick ? *handPick : resolved.base ? resolved.baseSource.skin : std::string{}};
+    const std::string current{handPick ? *handPick : resolved.any ? resolved.baseSource.skin : std::string{}};
 
     RenderHeader(a_actor, current, handPick.has_value(), shown);
 
@@ -886,7 +1075,7 @@ bool UI::SkinsTab::Render(RE::Actor* a_actor) {
     const bool player{a_actor->IsPlayerRef()};
     const auto* const base{a_actor->GetActorBase()};
 
-    // The player only follows the rules that name them, without one a re-roll can only give the game's skin
+    // The player only follows rules that list them under NPCs, without such a rule a re-roll gives the game's skin
     const auto config{Parser::JSONParser::GetInstance().GetConfig()};
     const bool followsRules{player && config->DoesPlayerFollowRules()};
     const bool namedByRule{base && std::ranges::any_of(config->GetRules(), [&](const Parser::Rule& a_rule) {

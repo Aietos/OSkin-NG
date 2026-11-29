@@ -5,5 +5,7 @@
   "skinMixes": {},
   "menuHotkey": 37,
   "disableSkinDistribution": "none",
-  "playerFollowsRules": false
+  "playerFollowsRules": false,
+  "ownTexturesGetSkins": false,
+  "excludedNpcsGetSkins": false
 }

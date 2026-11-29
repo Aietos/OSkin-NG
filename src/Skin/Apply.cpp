@@ -37,6 +37,8 @@ namespace {
 
     // The game's textures, so a swap can be undone. Each actor's part remembers its own, since a pack's female file
     // can stand in for any race folder. The first one seen for each key is the fallback
+    std::atomic<std::uint64_t> g_applyCount{0};
+
     std::mutex g_originalsLock;
     std::unordered_map<std::string, std::string> g_originals;
     std::unordered_map<RE::FormID, std::unordered_map<std::string, std::string>> g_partOriginals;
@@ -58,18 +60,55 @@ namespace {
         g_partOriginals[a_actor].insert_or_assign(PartKey(a_geometry, a_packKey), a_original);
     }
 
-    std::string FindOriginal(const RE::FormID a_actor, const RE::BSGeometry* a_geometry, const std::string& a_key) {
+    std::optional<std::string> FindPartOriginal(const RE::FormID a_actor, const RE::BSGeometry* a_geometry,
+                                                const std::string& a_key) {
         std::lock_guard lock{g_originalsLock};
 
-        if (const auto actor{g_partOriginals.find(a_actor)}; actor != g_partOriginals.end()) {
-            if (const auto part{actor->second.find(PartKey(a_geometry, a_key))}; part != actor->second.end()) {
-                return part->second;
-            }
+        const auto actor{g_partOriginals.find(a_actor)};
+
+        if (actor == g_partOriginals.end()) return std::nullopt;
+
+        if (const auto part{actor->second.find(PartKey(a_geometry, a_key))}; part != actor->second.end()) {
+            return part->second;
         }
+
+        // A mesh's name can change after a swap (TNG's skin pieces carry a form ID it makes again), and the same
+        // texture on one actor always replaced the same original
+        const auto suffix{std::format("|{}", a_key)};
+
+        for (const auto& [part, original] : actor->second) {
+            if (part.ends_with(suffix)) return original;
+        }
+
+        return std::nullopt;
+    }
+
+    std::string FindOriginal(const RE::FormID a_actor, const RE::BSGeometry* a_geometry, const std::string& a_key) {
+        if (auto original{FindPartOriginal(a_actor, a_geometry, a_key)}) return std::move(*original);
+
+        std::lock_guard lock{g_originalsLock};
 
         const auto original{g_originals.find(a_key)};
 
         return original == g_originals.end() ? std::string{} : original->second;
+    }
+
+    struct Source {
+        bool fromPack{false};
+        std::string original;
+    };
+
+    // A linked pack's folder can also be what the game gives an NPC, as with RSV's own skins, so a linked file is
+    // only a swap when this actor's part has a record of it
+    Source ReadSource(const RE::FormID a_actor, const RE::BSGeometry* a_geometry, const char* a_path,
+                      const std::string& a_key) {
+        if (!Skin::Packs::IsPackPath(a_path)) return {.original = a_path};
+
+        if (!Skin::Packs::IsLinkedPath(a_path)) return {true, FindOriginal(a_actor, a_geometry, a_key)};
+
+        if (auto original{FindPartOriginal(a_actor, a_geometry, a_key)}) return {true, std::move(*original)};
+
+        return {.original = a_path};
     }
 
     Skin::Field ChannelField(const Texture a_slot) {
@@ -90,29 +129,110 @@ namespace {
     struct Found {
         const Skin::Packs::Pack* pack{nullptr};
         const std::string* texture{nullptr};
+        const std::string* key{nullptr};
     };
 
-    Found FindTexture(const Skin::Mix& a_mix, const Texture a_slot, const bool a_face, const std::string& a_key) {
-        const bool mouth{a_key.starts_with("mouth\\")};
-        const std::array fields{a_face && a_slot == Texture::kNormal ? Skin::kHeadNormal : Skin::kFieldTotal,
-                                a_face ? Skin::kHead : Skin::kFieldTotal, mouth ? Skin::kTeeth : Skin::kFieldTotal,
-                                ChannelField(a_slot)};
+    std::optional<Found> FindForKey(const Skin::Mix& a_mix, const Texture a_slot, const bool a_face,
+                                    const std::string& a_key, const float a_weight) {
+        const auto part{a_key.starts_with("mouth\\")             ? Skin::kTeeth
+                        : Skin::Packs::IsFemaleGenitalKey(a_key) ? Skin::kFemaleGenitals
+                        : Skin::Packs::IsMaleGenitalKey(a_key)   ? Skin::kMaleGenitals
+                                                                 : Skin::kFieldTotal};
+
+        // The ears are part of the head, their textures only fit their own mesh. Genitals without their own pack
+        // follow the body's channels
+        const auto fields{Skin::Packs::IsEarKey(a_key)
+                              ? std::array{Skin::kEars, Skin::kHead, Skin::kFieldTotal, Skin::kFieldTotal}
+                              : std::array{a_face && a_slot == Texture::kNormal ? Skin::kHeadNormal : Skin::kFieldTotal,
+                                           a_face ? Skin::kHead : Skin::kFieldTotal, part, ChannelField(a_slot)}};
 
         for (const auto field : fields) {
             if (field == Skin::kFieldTotal) continue;
 
-            if (a_mix.gameParts[field]) return {};
+            if (a_mix.gameParts[field]) return Found{};
 
             if (const auto* const pack{a_mix.Get(field)}) {
-                if (const auto* const texture{Skin::Packs::Find(*pack, a_key)}) return {pack, texture};
+                if (const auto* const texture{Skin::Packs::Find(*pack, a_key, a_weight)}) {
+                    return Found{pack, texture, &a_key};
+                }
             }
         }
 
         if (a_mix.base) {
-            if (const auto* const texture{Skin::Packs::Find(*a_mix.base, a_key)}) return {a_mix.base, texture};
+            if (const auto* const texture{Skin::Packs::Find(*a_mix.base, a_key, a_weight)}) {
+                return Found{a_mix.base, texture, &a_key};
+            }
+        }
+
+        return std::nullopt;
+    }
+
+    Found FindTexture(const Skin::Mix& a_mix, const Texture a_slot, const bool a_face,
+                      const std::vector<std::string>& a_keys, const float a_weight) {
+        for (const auto& key : a_keys) {
+            if (const auto found{FindForKey(a_mix, a_slot, a_face, key, a_weight)}) return *found;
         }
 
         return {};
+    }
+
+    std::vector<std::string> LookupKeys(const std::string& a_gamePath, const bool a_skin, const bool a_head,
+                                        const Skin::PathRules& a_rules) {
+        using Kind = Skin::Packs::PathKind;
+
+        const auto game{Skin::Packs::ReadGamePath(a_gamePath)};
+
+        // A Charmers of the Reach head has its own UVs, only a file a pack has for its exact path can fit it
+        if (a_head && a_rules.cotrHead) {
+            return game.kind == Kind::kVanilla ? std::vector<std::string>{} : std::vector{game.key};
+        }
+
+        std::vector keys{game.key};
+
+        if (a_skin && game.kind == Kind::kRaceFolder) {
+            keys.push_back(game.raceKey);
+        }
+
+        if (game.kind == Kind::kOwn && a_rules.ownPaths) {
+            std::ranges::move(Skin::Packs::OwnPathKeys(game.key, a_skin, a_rules.female), std::back_inserter(keys));
+        }
+
+        return keys;
+    }
+
+    std::mutex g_mappedLock;
+    std::unordered_set<std::string> g_mappedLogged;
+
+    void LogMapped(const std::string& a_gamePath, const Found& a_found) {
+        {
+            std::lock_guard lock{g_mappedLock};
+
+            if (!g_mappedLogged.insert(a_gamePath).second) return;
+        }
+
+        logger::info("{} takes {} from {}", a_gamePath, *a_found.texture, a_found.pack->name);
+    }
+
+    std::pair<RE::BSLightingShaderProperty*, RE::BSLightingShaderMaterialBase*> LightingMaterial(
+        RE::BSGeometry* a_geometry) {
+        auto* const property{
+            netimmerse_cast<RE::BSLightingShaderProperty*>(a_geometry->GetGeometryRuntimeData().shaderProperty.get())};
+        auto* const material{property ? static_cast<RE::BSLightingShaderMaterialBase*>(property->material) : nullptr};
+
+        return {property, material && material->textureSet ? material : nullptr};
+    }
+
+    bool IsSkinMaterial(const RE::BSLightingShaderMaterialBase* a_material) {
+        const auto feature{a_material->GetFeature()};
+
+        return feature == RE::BSShaderMaterial::Feature::kFaceGen ||
+               feature == RE::BSShaderMaterial::Feature::kFaceGenRGBTint;
+    }
+
+    // RaceMenu's face overlays copy the face's textures onto Skin Tint geometry named "Face [Ovl0]" or "Face [SOvl0]"
+    bool IsOnHead(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) {
+        return a_material->GetFeature() == RE::BSShaderMaterial::Feature::kFaceGen ||
+               std::string_view{a_geometry->name.c_str()}.starts_with("Face [");
     }
 
     // Adapted from SkinTXST in powerof3's Papyrus Extender
@@ -163,9 +283,14 @@ namespace {
     };
 
     std::optional<Change> Plan(RE::Actor* a_actor, RE::BSGeometry* a_geometry, RE::BSLightingShaderProperty* a_property,
-                               RE::BSLightingShaderMaterialBase* a_material, const Skin::Mix* a_mix) {
+                               RE::BSLightingShaderMaterialBase* a_material, const Skin::Mix* a_mix,
+                               const Skin::PathRules& a_rules) {
         auto* const oldSet{a_material->textureSet.get()};
         const bool face{a_material->GetFeature() == RE::BSShaderMaterial::Feature::kFaceGen};
+        const bool skin{IsSkinMaterial(a_material)};
+        const bool head{skin && IsOnHead(a_geometry, a_material)};
+        const auto* const base{a_actor->GetActorBase()};
+        const float weight{base ? base->weight : 0.0f};
         Change change{.geometry = a_geometry, .property = a_property};
 
         for (const auto slot : swapSlots) {
@@ -174,17 +299,22 @@ namespace {
             if (!path || !*path) continue;
 
             const auto key{Skin::Packs::ToPackKey(path)};
-            const bool fromPack{Skin::Packs::IsPackPath(path)};
-            const std::string original{fromPack ? FindOriginal(a_actor->GetFormID(), a_geometry, key) : path};
+            const auto [fromPack, original]{ReadSource(a_actor->GetFormID(), a_geometry, path, key)};
 
+            // The game's own file in a linked folder keys like the pack's file, so it's remembered by its own path
             if (!fromPack) {
-                RememberOriginal(key, path);
+                RememberOriginal(Skin::Packs::IsLinkedPath(path) ? Skin::Packs::ReadGamePath(path).key : key, path);
             }
 
             // Looked up by the game's original texture, so race folders still work after a swap
-            const auto lookupKey{original.empty() ? key : Skin::Packs::ToPackKey(original)};
-            const auto* const texture{a_mix ? FindTexture(*a_mix, slot, face, lookupKey).texture : nullptr};
+            const auto keys{original.empty() ? std::vector{key} : LookupKeys(original, skin, head, a_rules)};
+            const auto found{a_mix ? FindTexture(*a_mix, slot, face, keys, weight) : Found{}};
+            const auto* const texture{found.texture};
             const std::string target{texture ? *texture : fromPack ? original : std::string{}};
+
+            if (texture && found.key != &keys.front()) {
+                LogMapped(original, found);
+            }
 
             if (target.empty() || stl::cmp(target, path)) continue;
 
@@ -224,24 +354,24 @@ namespace {
     }
 }  // namespace
 
-std::uint32_t Skin::Apply(RE::Actor* a_actor, RE::NiAVObject* a_root, const Mix* a_mix,
+std::uint32_t Skin::Apply(RE::Actor* a_actor, RE::NiAVObject* a_root, const Mix* a_mix, const PathRules& a_rules,
                           const std::string_view a_source) {
     if (!a_actor || !a_root) return 0;
 
-    const std::string_view skin{a_mix ? std::string_view{a_mix->name} : "the original skin"};
+    ++g_applyCount;
+
+    const std::string_view skin{a_mix ? std::string_view{a_mix->name} : "their default skin"};
     std::uint32_t materials{0};
     std::vector<Change> changes;
 
     RE::BSVisit::TraverseScenegraphGeometries(a_root, [&](RE::BSGeometry* a_geometry) {
-        auto* const property{
-            netimmerse_cast<RE::BSLightingShaderProperty*>(a_geometry->GetGeometryRuntimeData().shaderProperty.get())};
-        auto* const material{property ? static_cast<RE::BSLightingShaderMaterialBase*>(property->material) : nullptr};
+        const auto [property, material]{LightingMaterial(a_geometry)};
 
-        if (!material || !material->textureSet) return RE::BSVisit::BSVisitControl::kContinue;
+        if (!material) return RE::BSVisit::BSVisitControl::kContinue;
 
         ++materials;
 
-        if (auto change{Plan(a_actor, a_geometry, property, material, a_mix)}) {
+        if (auto change{Plan(a_actor, a_geometry, property, material, a_mix, a_rules)}) {
             changes.push_back(std::move(*change));
         }
 
@@ -287,13 +417,108 @@ std::uint32_t Skin::Apply(RE::Actor* a_actor, RE::NiAVObject* a_root, const Mix*
         }
     }
 
-    if (swapped > 0) {
-        logger::info("{} {}: swapped {} of {} materials to {}", a_source, Describe(a_actor), swapped, materials, skin);
+    if (swapped == 0) return 0;
+
+    logger::info("{} {}: swapped {} of {} materials to {}", a_source, Describe(a_actor), swapped, materials, skin);
+
+    if (a_source.starts_with("Preview") || a_source.starts_with("Menu")) {
+        for (const auto& change : changes) {
+            if (IsOverlay(change.geometry->name.c_str())) continue;
+
+            std::string files;
+
+            for (std::uint32_t slot = 0; slot < Texture::kTotal; ++slot) {
+                if (!change.targets[slot].empty()) {
+                    files += std::format(" [{}] {}", slot, change.targets[slot]);
+                }
+            }
+
+            logger::info("    {}:{}", change.geometry->name.c_str(), files);
+        }
     }
 
     return swapped;
 }
 
-const Skin::Packs::Pack* Skin::FaceNormalPack(const Mix& a_mix, const std::string_view a_gameNormal) {
-    return FindTexture(a_mix, Texture::kNormal, true, Packs::ToPackKey(a_gameNormal)).pack;
+Skin::SkinPaths Skin::ScanSkinPaths(RE::Actor* a_actor, RE::NiAVObject* a_root) {
+    SkinPaths paths;
+
+    if (!a_actor || !a_root) return paths;
+
+    RE::BSVisit::TraverseScenegraphGeometries(a_root, [&](RE::BSGeometry* a_geometry) {
+        const auto [property, material]{LightingMaterial(a_geometry)};
+
+        // The mouth is the teeth part, and UBE's (a FaceGen shader) uses textures from a !COR\Mouth folder
+        const std::string_view name{a_geometry->name.c_str()};
+
+        if (!material || !IsSkinMaterial(material) || stl::contains(name, "mouth") || IsOverlay(name)) {
+            return RE::BSVisit::BSVisitControl::kContinue;
+        }
+
+        const bool head{IsOnHead(a_geometry, material)};
+
+        for (const auto slot : swapSlots) {
+            const char* const path{material->textureSet->GetTexturePath(slot)};
+
+            if (!path || !*path) continue;
+
+            const auto original{ReadSource(a_actor->GetFormID(), a_geometry, path, Packs::ToPackKey(path)).original};
+
+            if (original.empty()) continue;
+
+            if (paths.ownPath.empty() && Packs::ReadGamePath(original).kind == Packs::PathKind::kOwn) {
+                paths.ownPath = original;
+            }
+
+            if (head && paths.cotrPath.empty() && Packs::IsCotrPath(original)) {
+                paths.cotrPath = original;
+            }
+        }
+
+        return RE::BSVisit::BSVisitControl::kContinue;
+    });
+
+    return paths;
+}
+
+std::uint64_t Skin::GetApplyCount() { return g_applyCount.load(); }
+
+std::vector<std::string> Skin::WornKeys(RE::Actor* a_actor, bool (*a_isKey)(std::string_view)) {
+    std::vector<std::string> keys;
+    auto* const root{a_actor ? a_actor->Get3D(false) : nullptr};
+
+    if (!root) return keys;
+
+    RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* a_geometry) {
+        const auto [property, material]{LightingMaterial(a_geometry)};
+
+        if (!material || IsOverlay(a_geometry->name.c_str())) return RE::BSVisit::BSVisitControl::kContinue;
+
+        for (const auto slot : swapSlots) {
+            const char* const path{material->textureSet->GetTexturePath(slot)};
+
+            if (!path || !*path) continue;
+
+            const auto original{ReadSource(a_actor->GetFormID(), a_geometry, path, Packs::ToPackKey(path)).original};
+
+            if (original.empty()) continue;
+
+            auto key{Packs::ReadGamePath(original).key};
+
+            if (a_isKey(key) && std::ranges::find(keys, key) == keys.end()) {
+                keys.push_back(std::move(key));
+            }
+        }
+
+        return RE::BSVisit::BSVisitControl::kContinue;
+    });
+
+    return keys;
+}
+
+const Skin::Packs::Pack* Skin::FaceNormalPack(const Mix& a_mix, const std::string_view a_gameNormal,
+                                              const PathRules& a_rules) {
+    // Only which pack gives it, head normal maps have no weight steps
+    return FindTexture(a_mix, Texture::kNormal, true, LookupKeys(std::string{a_gameNormal}, true, true, a_rules), 0.0f)
+        .pack;
 }

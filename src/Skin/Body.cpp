@@ -49,3 +49,27 @@ bool Skin::IsUBE(RE::Actor* a_actor) {
 
     return ube;
 }
+
+RE::BGSHeadPart* Skin::GetFaceHeadPart(RE::Actor* a_actor) {
+    using Type = RE::BGSHeadPart::HeadPartType;
+
+    auto* const base{a_actor->GetActorBase()};
+
+    if (!base) return nullptr;
+
+    auto* const npc{base->GetRootFaceNPC()};
+
+    if (auto* const part{npc->GetCurrentHeadPartByType(Type::kFace)}) return part;
+
+    // An NPC without a face of its own has its race's
+    const auto sex{npc->GetSex() == RE::SEX::kFemale ? RE::SEXES::kFemale : RE::SEXES::kMale};
+    const auto* const data{npc->race ? npc->race->faceRelatedData[sex] : nullptr};
+
+    if (!data || !data->headParts) return nullptr;
+
+    for (auto* const part : *data->headParts) {
+        if (part && part->type == Type::kFace) return part;
+    }
+
+    return nullptr;
+}

@@ -64,7 +64,7 @@ local function ref(name)
 end
 
 -- Types shared by the keys
-local parts = {"diffuse", "normal", "subsurface", "specular", "head", "headNormal", "teeth"}
+local parts = {"diffuse", "normal", "subsurface", "specular", "head", "headNormal", "teeth", "ears", "femaleGenitals", "maleGenitals"}
 
 local types = {
     {"NonEmptyTrimmedString", object({{"pattern", [[^(?=\S)(?=.*\S$).*]]}, {"type", "string"}})},
@@ -78,7 +78,7 @@ local types = {
     {"SkinMix", object({
         {"additionalProperties", false},
         {"properties", object({
-            {"base", object({{"$ref", "#/definitions/SkinName"}, {"description", "The pack everything not named below comes from."}})},
+            {"base", object({{"$ref", "#/definitions/SkinName"}, {"description", "The pack everything not named below comes from. Without it, everything not named below keeps the character's default skin, the one the game or their own mod gives them."}})},
             {"diffuse", object({{"$ref", "#/definitions/SkinName"}, {"description", "The pack the color maps of the whole body come from."}})},
             {"normal", object({{"$ref", "#/definitions/SkinName"}, {"description", "The pack the normal maps of the whole body come from."}})},
             {"subsurface", object({{"$ref", "#/definitions/SkinName"}, {"description", "The pack the subsurface (skin tint) maps of the whole body come from."}})},
@@ -86,15 +86,18 @@ local types = {
             {"head", object({{"$ref", "#/definitions/SkinName"}, {"description", "The pack the head takes its files from first. Without it, the head follows the body."}})},
             {"headNormal", object({{"$ref", "#/definitions/SkinName"}, {"description", "The pack the head's normal map comes from. It comes before head."}})},
             {"teeth", object({{"$ref", "#/definitions/SkinName"}, {"description", "The pack the mouth textures (actors\\character\\mouth) come from."}})},
+            {"ears", object({{"$ref", "#/definitions/SkinName"}, {"description", "The pack the textures of Goam's elven ears come from. Without it, the ears follow the head."}})},
+            {"femaleGenitals", object({{"$ref", "#/definitions/SkinName"}, {"description", "The pack the female genitals' own meshes take their textures from (BHUNP's canal, 3BA). The outside is part of the body texture. Without it, they follow the body."}})},
+            {"maleGenitals", object({{"$ref", "#/definitions/SkinName"}, {"description", "The pack the male genitals take their textures from (SOS and TNG, TRX for men and futa, ERF). Without it, they follow the body."}})},
         })},
-        {"required", list({"base"})},
+        {"minProperties", 1},
         {"type", "object"},
     })},
     {"SkinRule", object({
         {"additionalProperties", false},
         {"properties", object({
             {"parts", object({
-                {"description", "The parts of the skin the rule sets: diffuse, normal, subsurface and specular for the whole body, head, headNormal, teeth. Without it, the whole skin, with the pack's other files (face detail maps, elders' maps)."},
+                {"description", "The parts of the skin the rule sets: diffuse, normal, subsurface and specular for the whole body, head, headNormal, teeth, ears (Goam's elven ears), femaleGenitals, maleGenitals. Without it, the whole skin, with the pack's other files (face detail maps, elders' maps)."},
                 {"items", object({{"enum", list(parts)}, {"type", "string"}})},
                 {"minItems", 1},
                 {"type", "array"},
@@ -103,6 +106,8 @@ local types = {
             {"race", object({{"description", "Only NPCs of these races."}, {"items", ref("RaceName")}, {"type", "array"}})},
             {"class", object({{"description", "Only NPCs of these classes."}, {"items", ref("ClassName")}, {"type", "array"}})},
             {"faction", object({{"description", "Only NPCs in one of these factions."}, {"items", ref("EditorID")}, {"type", "array"}})},
+            {"keyword", object({{"description", "Only NPCs with one of these keywords, on the NPC or their race. SPID's keywords count."}, {"items", ref("EditorID")}, {"type", "array"}})},
+            {"voiceType", object({{"description", "Only NPCs with one of these voice types."}, {"items", ref("EditorID")}, {"type", "array"}})},
             {"plugin", object({{"description", "Only NPCs added or changed by one of these plugins."}, {"items", ref("BSTFile")}, {"type", "array"}})},
             {"npcFormID", object({
                 {"additionalProperties", object({{"items", ref("FormID")}, {"type", "array"}})},
@@ -121,7 +126,7 @@ local types = {
             {"obodyPreset", object({{"description", "Only NPCs whose OBody preset is one of these BodySlide presets, by the name in the preset file. Needs OBody NG."}, {"items", ref("NonEmptyString")}, {"type", "array"}})},
             {"skins", object({{"description", "The packs or mixes the rule gives, one per NPC. \"*\" is every skin with body color maps for the NPC's sex."}, {"items", ref("SkinName")}, {"minItems", 1}, {"type", "array"}})},
             {"exceptSkins", object({{"description", "The skins \"*\" leaves out."}, {"items", ref("SkinName")}, {"type", "array"}})},
-            {"gameSkin", object({{"description", "true: the parts the rule sets keep the game's textures, in place of skins."}, {"type", "boolean"}})},
+            {"gameSkin", object({{"description", "true: the parts the rule sets keep the character's default textures (from the game or their own mod), in place of skins."}, {"type", "boolean"}})},
             {"off", object({{"description", "true: the rule is switched off."}, {"type", "boolean"}})},
         })},
         {"anyOf", list({object({{"required", list({"skins"})}}), object({{"required", list({"gameSkin"})}})})},
@@ -152,7 +157,7 @@ local keys = {
     {"skinMixes", object({
         {"additionalProperties", ref("SkinMix")},
         {"default", object()},
-        {"description", "Named mixes of packs. A mix takes each part it names from that pack, and everything else from its base. A mix can't use a pack's name. Wherever a skin name goes, it can be a pack or a mix."},
+        {"description", "Named mixes of packs. A mix takes each part it names from that pack, and everything else from its base, or without a base keeps the character's default skin there. A mix can't use a pack's name. Wherever a skin name goes, it can be a pack or a mix."},
         {"propertyNames", ref("SkinName")},
         {"type", "object"},
     }), object()},
@@ -164,13 +169,23 @@ local keys = {
     }), 37},
     {"disableSkinDistribution", object({
         {"default", "none"},
-        {"description", "Turns the rules off for a sex, or for everyone. Valid values: \"none\", \"male\", \"female\", \"all\". Skins picked in the menu stay."},
+        {"description", "Turns random skins off for a sex, or for everyone. Valid values: \"none\", \"male\", \"female\", \"all\". The rules still apply to everyone they fit, and skins picked in the menu stay."},
         {"enum", list({"none", "male", "female", "all"})},
         {"type", "string"},
     }), "none"},
     {"playerFollowsRules", object({
         {"default", false},
         {"description", "true: the player gets skins from the rules like an NPC, unless one was picked in the menu. false: only rules that name the player (Skyrim.esm 00000007 in npcFormID) apply to them."},
+        {"type", "boolean"},
+    }), false},
+    {"ownTexturesGetSkins", object({
+        {"default", false},
+        {"description", "NPCs whose skin textures are in their own folders, not the game's (like textures\\actors\\character\\female). false: they keep their textures, unless a rule names them in npcFormID or a skin is picked for them in the menu. true: they get skins like any NPC. A pack file with the same name takes the place of each of their own."},
+        {"type", "boolean"},
+    }), false},
+    {"excludedNpcsGetSkins", object({
+        {"default", false},
+        {"description", "NPCs with a Charmers of the Reach head, and NPCs with the RSVignore keyword. false: they keep their textures, unless a rule names them in npcFormID or a skin is picked for them in the menu. true: they get skins like any NPC. A Charmers of the Reach head never gets a pack's head files, they don't fit it."},
         {"type", "boolean"},
     }), false},
 }

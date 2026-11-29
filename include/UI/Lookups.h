@@ -5,6 +5,8 @@ namespace UI::Lookups {
         kPlugin,
         kNpcRecord,  // NPC records, by plugin and FormID
         kFaction,    // factions, by editor ID
+        kKeyword,    // keywords, by editor ID
+        kVoiceType,  // voice types, by editor ID, women's then men's under a heading each
         kRace,       // races, by editor ID
         kClass,      // classes, by editor ID
         kSkin,       // the packs and mixes, of both sexes
@@ -19,6 +21,7 @@ namespace UI::Lookups {
         std::string plugin;
         std::wstring search;
         bool female{false};
+        bool heading{false};
     };
 
     const std::vector<Item>& Get(Kind a_kind);

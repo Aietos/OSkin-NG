@@ -11,6 +11,7 @@
 #include "UI/Widgets.h"
 #include "Config/Config.h"
 #include "STL.h"
+#include "Skin/Diagnostics.h"
 #include "Skin/Loader.h"
 #include "API/Links.h"
 
@@ -337,6 +338,7 @@ namespace {
 
         if (another) {
             UI::SkinsTab::OnTargetSelected();
+            Skin::Diagnostics::LogActor(a_actor, "opened in the menu");
         }
     }
 }  // namespace

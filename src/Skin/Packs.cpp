@@ -1,6 +1,7 @@
 #include "Skin/Packs.h"
 
 #include "STL.h"
+#include "Skin/Archives.h"
 
 namespace {
     constexpr std::string_view packsFolder{"Data\\Textures\\OSkin"};
@@ -175,20 +176,25 @@ namespace {
         return link;
     }
 
+    // A pack's files are its folder's and the archives' under textures\OSkin\<pack>. The folder is empty for a pack
+    // only in archives
     void AddPack(Skin::Packs::Pack&& a_pack, const fs::path& a_folder, const std::string& a_textureFolder,
-                 const Link* a_link) {
+                 const Link* a_link, const std::vector<std::string>& a_archiveFiles = {}) {
         std::error_code error;
 
-        // Sorted, so when two files give the same key the first in alphabetical order wins every time
-        std::vector<std::string> files;
+        // Sorted, so when two files give the same key the first in alphabetical order wins every time. A file both
+        // loose and in an archive is one path, and the game loads the loose one
+        std::set<std::string> files;
 
-        for (const auto& file : fs::recursive_directory_iterator(a_folder, error)) {
-            if (!file.is_regular_file(error)) continue;
+        if (!a_folder.empty()) {
+            for (const auto& file : fs::recursive_directory_iterator(a_folder, error)) {
+                if (!file.is_regular_file(error)) continue;
 
-            auto relative{Normalize(ToUtf8(file.path().lexically_relative(a_folder)))};
+                auto relative{Normalize(ToUtf8(file.path().lexically_relative(a_folder)))};
 
-            if (relative.ends_with(".dds")) {
-                files.push_back(std::move(relative));
+                if (relative.ends_with(".dds")) {
+                    files.insert(std::move(relative));
+                }
             }
         }
 
@@ -196,7 +202,11 @@ namespace {
             logger::error("Couldn't read all of {}: {}", ToUtf8(a_folder), error.message());
         }
 
-        std::ranges::sort(files);
+        std::size_t fromArchives{0};
+
+        for (const auto& relative : a_archiveFiles) {
+            if (files.insert(relative).second) ++fromArchives;
+        }
 
         constexpr std::size_t duplicatesLogged{5};
         std::size_t duplicates{0};
@@ -252,11 +262,12 @@ namespace {
             return;
         }
 
-        logger::info("Found the skin pack {} with {} textures ({}){}", a_pack.name, a_pack.textures.size(),
+        logger::info("Found the skin pack {} with {} textures ({}{}){}", a_pack.name, a_pack.textures.size(),
                      a_pack.female && a_pack.male ? "female and male"
                      : a_pack.female              ? "female"
                      : a_pack.male                ? "male"
                                                   : "no female or male files",
+                     fromArchives > 0 ? std::format(", {} from archives", fromArchives) : "",
                      a_link ? std::format(", linked to {}", a_link->folder) : "");
         g_packs.push_back(std::move(a_pack));
     }
@@ -268,6 +279,10 @@ void Skin::Packs::Scan() {
 
     std::error_code error;
 
+    // Keyed by the lowercase pack name, the way archives store names. Each loose folder takes its own, the rest are
+    // packs only in archives
+    auto archives{Archives::ListPackFiles()};
+
     if (const fs::path root{packsFolder}; fs::is_directory(root, error)) {
         for (const auto& folder : fs::directory_iterator(root, error)) {
             if (!folder.is_directory(error)) continue;
@@ -275,15 +290,28 @@ void Skin::Packs::Scan() {
             Pack pack;
             pack.name = ToUtf8(folder.path().filename());
             const auto textureFolder{std::format("textures\\OSkin\\{}", pack.name)};
+            std::vector<std::string> archiveFiles;
 
-            AddPack(std::move(pack), folder.path(), textureFolder, nullptr);
+            if (const auto inArchives{archives.find(Normalize(pack.name))}; inArchives != archives.end()) {
+                archiveFiles = std::move(inArchives->second);
+                archives.erase(inArchives);
+            }
+
+            AddPack(std::move(pack), folder.path(), textureFolder, nullptr, archiveFiles);
         }
 
         if (error) {
             logger::error("Couldn't read all of {}: {}", packsFolder, error.message());
         }
-    } else {
-        logger::info("No skin pack folders, {} doesn't exist", packsFolder);
+    } else if (archives.empty()) {
+        logger::info("No skin packs, {} doesn't exist and no archive has textures\\OSkin", packsFolder);
+    }
+
+    for (const auto& [name, files] : archives) {
+        Pack pack;
+        pack.name = name;
+
+        AddPack(std::move(pack), {}, std::format("textures\\OSkin\\{}", name), nullptr, files);
     }
 
     error.clear();

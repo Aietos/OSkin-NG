@@ -5,6 +5,7 @@
 #include "Preview/Preview.h"
 #include "STL.h"
 #include "Skin/Body.h"
+#include "Skin/Diagnostics.h"
 
 namespace {
     constexpr std::uint32_t ActorsRecord{'ACTS'};
@@ -21,6 +22,8 @@ namespace {
     std::unordered_map<RE::FormID, State> g_states;
     std::uint32_t g_globalSeed{0};
     std::unordered_map<RE::FormID, std::string> g_shownNames;
+    std::unordered_map<RE::FormID, Skin::SkinPaths> g_paths;
+    std::unordered_map<RE::FormID, std::string> g_loggedExclusions;
 
     // The mix the menu is making. The copy's skin hooks may read it from the threads that load NPCs
     constexpr std::string_view DraftPrefix{"<OSkin draft "};
@@ -105,13 +108,19 @@ namespace {
         std::uint64_t key{0};
         std::uint32_t seed{0};
         const RE::TESNPC* base{nullptr};
+        const RE::TESRace* raceForm{nullptr};
         bool female{false};
         bool player{false};
         bool ube{false};
         bool vampire{false};
+        bool cotrHead{false};
+        bool rsvIgnore{false};
+        bool teethIgnore{false};
         float weight{0.0f};
+        std::string headMesh;
         std::string race;
         std::string actorClass;
+        std::string voiceType;
         std::string preset;
         std::vector<const RE::TESNPC*> lookupNPCs;
         std::vector<RE::FormID> lookupIDs;
@@ -133,8 +142,10 @@ namespace {
         subject.female = base->GetSex() == RE::SEX::kFemale;
         subject.ube = Skin::IsUBE(a_actor);
         subject.weight = base->weight;
-        subject.race = a_actor->GetRace() ? stl::get_editorID(a_actor->GetRace()) : std::string{};
+        subject.raceForm = a_actor->GetRace();
+        subject.race = subject.raceForm ? stl::get_editorID(subject.raceForm) : std::string{};
         subject.actorClass = base->npcClass ? stl::get_editorID(base->npcClass) : std::string{};
+        subject.voiceType = base->voiceType ? base->voiceType->GetFormEditorID() : "";
         subject.lookupNPCs = GetLookupNPCs(a_actor);
 
         for (const auto* const npc : subject.lookupNPCs) {
@@ -153,33 +164,160 @@ namespace {
                                return a_rank.faction == vampireFaction;
                            }));
 
+        if (const auto* const head{Skin::GetFaceHeadPart(a_actor)}) {
+            const char* const model{head->GetModel()};
+
+            subject.headMesh = model ? model : "";
+            subject.cotrHead = Skin::Packs::IsCotrPath(subject.headMesh);
+        }
+
+        // The keywords NPC mods give with SPID to be left out of Racial Skin Variance
+        subject.rsvIgnore = a_actor->HasKeywordString("RSVignore");
+        subject.teethIgnore = a_actor->HasKeywordString("TEETHignore");
+
         return subject;
+    }
+
+    bool NamesNpc(const Parser::Rule& a_rule, const Subject& a_subject) {
+        return a_rule.byNpc && std::ranges::any_of(a_subject.lookupIDs, [&](const RE::FormID a_formID) {
+                   return a_rule.npcs.contains(a_formID);
+               });
+    }
+
+    Skin::SkinPaths GetPaths(RE::Actor* a_actor, RE::Actor* a_rulesActor) {
+        std::lock_guard lock{g_lock};
+
+        Skin::SkinPaths paths;
+
+        for (const auto* const actor : {a_actor, a_rulesActor}) {
+            const auto known{actor ? g_paths.find(actor->GetFormID()) : g_paths.end()};
+
+            if (known == g_paths.end()) continue;
+
+            if (paths.ownPath.empty()) paths.ownPath = known->second.ownPath;
+
+            if (paths.cotrPath.empty()) paths.cotrPath = known->second.cotrPath;
+        }
+
+        return paths;
+    }
+
+    // While the 3D is built its parts are put on one by one, some later than the rest (SOS genitals), so what each
+    // shows adds up. A scan of the whole 3D replaces it
+    bool RememberPaths(RE::Actor* a_actor, Skin::SkinPaths a_paths, const bool a_whole) {
+        std::lock_guard lock{g_lock};
+
+        auto& known{g_paths[a_actor->GetFormID()]};
+
+        if (a_whole) {
+            const bool changed{known.ownPath.empty() != a_paths.ownPath.empty() ||
+                               known.cotrPath.empty() != a_paths.cotrPath.empty()};
+
+            known = std::move(a_paths);
+
+            return changed;
+        }
+
+        const bool added{(known.ownPath.empty() && !a_paths.ownPath.empty()) ||
+                         (known.cotrPath.empty() && !a_paths.cotrPath.empty())};
+
+        if (known.ownPath.empty()) known.ownPath = std::move(a_paths.ownPath);
+
+        if (known.cotrPath.empty()) known.cotrPath = std::move(a_paths.cotrPath);
+
+        return added;
+    }
+
+    bool IsUnder(const RE::NiAVObject* a_object, const RE::NiAVObject* a_root) {
+        for (const auto* node{a_object}; node; node = node->parent) {
+            if (node == a_root) return true;
+        }
+
+        return false;
+    }
+
+    std::pair<Skin::Distribution::Exclusion, std::string> FindExclusion(const Subject& a_subject,
+                                                                        const Skin::SkinPaths& a_paths,
+                                                                        const Parser::Config& a_config) {
+        using Exclusion = Skin::Distribution::Exclusion;
+
+        if (!a_config.DoExcludedNpcsGetSkins()) {
+            if (a_subject.cotrHead) return {Exclusion::kCotrHead, a_subject.headMesh};
+
+            if (!a_paths.cotrPath.empty()) return {Exclusion::kCotrFace, a_paths.cotrPath};
+
+            if (a_subject.rsvIgnore) return {Exclusion::kRsvIgnore, "RSVignore"};
+        }
+
+        if (!a_paths.ownPath.empty() && !a_config.DoOwnTexturesGetSkins()) {
+            return {Exclusion::kOwnTextures, a_paths.ownPath};
+        }
+
+        return {Exclusion::kNone, {}};
     }
 
     bool HasName(const std::vector<std::string>& a_names, const std::string_view a_name) {
         return std::ranges::any_of(a_names, [=](const std::string& a_listed) { return stl::cmp(a_listed, a_name); });
     }
 
-    bool HasMouthFiles(const Skin::Mix& a_skin) {
-        const auto* const pack{a_skin.teeth ? a_skin.teeth : a_skin.base};
+    bool HasFiles(const Skin::Packs::Pack* a_pack, bool (*a_isKey)(std::string_view)) {
+        return a_pack && std::ranges::any_of(a_pack->textures | std::views::keys, a_isKey);
+    }
 
-        return std::ranges::any_of(pack->textures | std::views::keys,
-                                   [](const std::string& a_key) { return a_key.starts_with("mouth\\"); });
+    bool IsMouthKey(const std::string_view a_key) { return a_key.starts_with("mouth\\"); }
+
+    bool HasMouthFiles(const Skin::Mix& a_skin) {
+        return HasFiles(a_skin.teeth ? a_skin.teeth : a_skin.base, IsMouthKey);
+    }
+
+    bool HasEarFiles(const Skin::Mix& a_skin) {
+        return HasFiles(a_skin.ears ? a_skin.ears : a_skin.head ? a_skin.head : a_skin.base, Skin::Packs::IsEarKey);
+    }
+
+    bool HasFiles(const Skin::Mix& a_skin, const Skin::Field a_part, bool (*a_isKey)(std::string_view)) {
+        const auto* const own{a_skin.Get(a_part)};
+
+        return HasFiles(own ? own : a_skin.base, a_isKey);
+    }
+
+    // Teeth and ears are the same for every sex and body, and anyone can have genitals of either kind, so a rule for
+    // only those takes any skin with their files
+    bool SetsOnlyAnySexParts(const Parser::Rule& a_rule) {
+        if (a_rule.wholeSkin) return false;
+
+        bool any{false};
+
+        for (std::size_t field{0}; field < Skin::kFieldTotal; ++field) {
+            if (!a_rule.parts[field]) continue;
+
+            if (field != Skin::kTeeth && field != Skin::kEars && field != Skin::kFemaleGenitals &&
+                field != Skin::kMaleGenitals) {
+                return false;
+            }
+
+            any = true;
+        }
+
+        return any;
     }
 
     // Picks by score, so a skin added to a rule only takes the actors it now wins
-    // Teeth are the same for every sex and body, so a teeth rule takes any skin with mouth files
     const Skin::Mix* PickRuleSkin(const Parser::Rule& a_rule, const Subject& a_subject,
                                   const Parser::Config& a_config) {
-        const bool teethOnly{!a_rule.wholeSkin && std::ranges::count(a_rule.parts, true) == 1 &&
-                             a_rule.parts[Skin::kTeeth]};
+        const bool anySex{SetsOnlyAnySexParts(a_rule)};
         const Skin::Mix* best{nullptr};
         std::uint64_t bestScore{0};
 
         const auto consider = [&](const Skin::Mix& a_skin) {
-            if (teethOnly ? !HasMouthFiles(a_skin) : !a_config.CanGiveSkin(a_skin, a_subject.female, a_subject.ube)) {
-                return;
-            }
+            const bool fits{anySex ? (a_rule.parts[Skin::kTeeth] && HasMouthFiles(a_skin)) ||
+                                         (a_rule.parts[Skin::kEars] && HasEarFiles(a_skin)) ||
+                                         (a_rule.parts[Skin::kFemaleGenitals] &&
+                                          HasFiles(a_skin, Skin::kFemaleGenitals, Skin::Packs::IsFemaleGenitalKey)) ||
+                                         (a_rule.parts[Skin::kMaleGenitals] &&
+                                          HasFiles(a_skin, Skin::kMaleGenitals, Skin::Packs::IsMaleGenitalKey))
+                                   : a_config.CanGiveSkin(a_skin, a_subject.female, a_subject.ube)};
+
+            if (!fits) return;
 
             auto hash{HashBytes(0xcbf29ce484222325, &a_subject.key, sizeof(a_subject.key))};
             hash = HashBytes(hash, &a_subject.seed, sizeof(a_subject.seed));
@@ -214,16 +352,13 @@ namespace {
                                        const Parser::Config& a_config) {
         using Miss = Skin::Distribution::RuleMiss;
 
-        const auto namesNpc{[&] {
-            return std::ranges::any_of(a_subject.lookupIDs,
-                                       [&](const RE::FormID a_formID) { return a_rule.npcs.contains(a_formID); });
-        }};
-
         if (a_rule.off) return Miss::kRuleOff;
 
-        if (!a_subject.base || a_config.IsDistributionDisabled(a_subject.female)) return Miss::kOff;
+        if (!a_subject.base || (a_rule.builtIn && a_config.IsDistributionDisabled(a_subject.female))) {
+            return Miss::kOff;
+        }
 
-        if (a_subject.player && !a_config.DoesPlayerFollowRules() && !(a_rule.byNpc && namesNpc())) {
+        if (a_subject.player && !a_config.DoesPlayerFollowRules() && !NamesNpc(a_rule, a_subject)) {
             return Miss::kPlayer;
         }
 
@@ -245,6 +380,18 @@ namespace {
             if (!inFaction) return Miss::kFaction;
         }
 
+        // By editor ID, so keywords that SPID makes count too
+        if (!a_rule.keywords.empty()) {
+            const bool hasKeyword{std::ranges::any_of(a_rule.keywords, [&](const std::string& a_keyword) {
+                return a_subject.base->HasKeywordString(a_keyword) ||
+                       (a_subject.raceForm && a_subject.raceForm->HasKeywordString(a_keyword));
+            })};
+
+            if (!hasKeyword) return Miss::kKeyword;
+        }
+
+        if (!a_rule.voiceTypes.empty() && !HasName(a_rule.voiceTypes, a_subject.voiceType)) return Miss::kVoiceType;
+
         if (!a_rule.plugins.empty()) {
             const bool fromPlugin{std::ranges::any_of(a_rule.plugins, [&](const std::string& a_plugin) {
                 return std::ranges::any_of(a_subject.lookupNPCs, [&](const RE::TESNPC* a_npc) {
@@ -255,7 +402,7 @@ namespace {
             if (!fromPlugin) return Miss::kPlugin;
         }
 
-        if (a_rule.byNpc && !namesNpc()) return Miss::kNpc;
+        if (a_rule.byNpc && !NamesNpc(a_rule, a_subject)) return Miss::kNpc;
 
         if (a_rule.weight && (a_subject.weight < a_rule.weight->first || a_subject.weight > a_rule.weight->second)) {
             return Miss::kWeight;
@@ -280,6 +427,26 @@ namespace {
         return RE::NiPointer<RE::Actor>{a_actor};
     }
 
+    void FollowParts(Skin::Distribution::Resolved& a_resolved) {
+        const auto follow = [&](const Skin::Field a_part, const std::initializer_list<Skin::Field> a_next) {
+            if (a_resolved.mix.Get(a_part) || a_resolved.mix.gameParts[a_part]) return;
+
+            for (const auto next : a_next) {
+                if (a_resolved.mix.Get(next)) {
+                    a_resolved.fields[a_part] = a_resolved.fields[next];
+
+                    return;
+                }
+            }
+        };
+
+        follow(Skin::kHead, {Skin::kDiffuse});
+        follow(Skin::kHeadNormal, {Skin::kHead, Skin::kNormal});
+        follow(Skin::kEars, {Skin::kHead});
+        follow(Skin::kFemaleGenitals, {Skin::kDiffuse});
+        follow(Skin::kMaleGenitals, {Skin::kDiffuse});
+    }
+
     Skin::Distribution::Resolved ResolveHandPick(RE::Actor* a_actor, const std::string& a_skin,
                                                  const Parser::Config& a_config) {
         using Kind = Skin::Distribution::FieldSource::Kind;
@@ -289,7 +456,7 @@ namespace {
         if (a_skin.starts_with(DraftPrefix)) {
             std::lock_guard lock{g_draftLock};
 
-            if (g_draft.base) {
+            if (g_draft.SetsAny()) {
                 resolved.mix = g_draft;
 
                 // For the log, it may have no name yet
@@ -306,10 +473,11 @@ namespace {
         }
 
         resolved.base = resolved.mix.base;
-        resolved.any = resolved.base != nullptr;
+        resolved.any = resolved.mix.SetsAny();
 
-        if (!resolved.base) return resolved;
+        if (!resolved.any) return resolved;
 
+        // Without a base the parts it doesn't set keep the game's skin, the menu shows them without a pack
         resolved.baseSource = {.kind = Kind::kHandPick, .pack = resolved.base, .skin = resolved.mix.name};
 
         for (std::size_t field = 0; field < Skin::kFieldTotal; ++field) {
@@ -319,24 +487,25 @@ namespace {
                 .kind = Kind::kHandPick, .pack = own ? own : resolved.base, .skin = resolved.mix.name};
         }
 
+        FollowParts(resolved);
+
         return resolved;
     }
 
-    Skin::Distribution::Resolved ResolveRules(RE::Actor* a_actor, const Parser::Config& a_config) {
+    Skin::Distribution::Resolved ResolveRules(const Subject& a_subject, const bool a_namedOnly,
+                                              const Parser::Config& a_config) {
         using Kind = Skin::Distribution::FieldSource::Kind;
 
+        const auto& subject{a_subject};
         Skin::Distribution::Resolved resolved;
-
-        if (a_config.GetRules().empty()) return resolved;
-
-        const auto rulesActor{RulesActor(a_actor)};
-        const auto subject{MakeSubject(rulesActor.get(), a_config.UsesPresets())};
         std::array<bool, Skin::kFieldTotal> taken{};
         bool baseTaken{false};
         std::string baseSkin;
         std::string names;
 
         for (const auto& rule : a_config.GetRules()) {
+            if (a_namedOnly && !NamesNpc(rule, subject)) continue;
+
             if (Check(rule, subject, a_config) != Skin::Distribution::RuleMiss::kNone) continue;
 
             const auto* const skin{rule.gameSkin ? nullptr : PickRuleSkin(rule, subject, a_config)};
@@ -392,20 +561,7 @@ namespace {
             resolved.rules.push_back(std::move(use));
         }
 
-        const auto follow = [&](const Skin::Field a_part, const std::initializer_list<Skin::Field> a_next) {
-            if (resolved.mix.Get(a_part) || resolved.mix.gameParts[a_part]) return;
-
-            for (const auto next : a_next) {
-                if (resolved.mix.Get(next)) {
-                    resolved.fields[a_part] = resolved.fields[next];
-
-                    return;
-                }
-            }
-        };
-
-        follow(Skin::kHead, {Skin::kDiffuse});
-        follow(Skin::kHeadNormal, {Skin::kHead, Skin::kNormal});
+        FollowParts(resolved);
 
         resolved.mix.base = resolved.base;
         resolved.any = resolved.base || std::ranges::any_of(resolved.fields, [](const auto& a_source) {
@@ -460,30 +616,158 @@ void Skin::Distribution::ApplyForActor(RE::Actor* a_actor, RE::NiAVObject* a_roo
     ShowSkin(a_actor, a_root, GetHandPick(a_actor), a_source);
 }
 
+namespace {
+    std::string DescribeExclusion(const Skin::Distribution::Resolved& a_resolved) {
+        using Exclusion = Skin::Distribution::Exclusion;
+
+        const auto& detail{a_resolved.exclusionDetail};
+        std::vector<std::string> parts;
+
+        switch (a_resolved.exclusion) {
+            case Exclusion::kOwnTextures:
+                parts.push_back(std::format("has their own skin textures ({})", detail));
+                break;
+            case Exclusion::kCotrHead:
+                parts.push_back(std::format("has a Charmers of the Reach head ({})", detail));
+                break;
+            case Exclusion::kCotrFace:
+                parts.push_back(std::format("has Charmers of the Reach face textures ({})", detail));
+                break;
+            case Exclusion::kRsvIgnore:
+                parts.emplace_back("has the RSVignore keyword");
+                break;
+            case Exclusion::kNone:
+                break;
+        }
+
+        if (!parts.empty()) {
+            parts.emplace_back("only rules that list them under NPCs give them skins");
+        }
+
+        if (a_resolved.paths.cotrHead) {
+            parts.emplace_back("their Charmers of the Reach head keeps its textures");
+        }
+
+        if (a_resolved.teethIgnored) {
+            parts.emplace_back("their teeth keep their default textures (TEETHignore keyword)");
+        }
+
+        std::string text;
+
+        for (const auto& part : parts) {
+            text += (text.empty() ? "" : ", ") + part;
+        }
+
+        return text;
+    }
+
+    void LogExclusion(RE::Actor* a_actor, const Skin::Distribution::Resolved& a_resolved) {
+        // Hand picks and the preview don't change how the rules treat the NPC
+        if (a_resolved.byHand) return;
+
+        auto text{DescribeExclusion(a_resolved)};
+
+        {
+            std::lock_guard lock{g_lock};
+
+            auto& logged{g_loggedExclusions[a_actor->GetFormID()]};
+
+            if (logged == text) return;
+
+            logged = text;
+        }
+
+        const char* const name{a_actor->GetName()};
+
+        logger::info("{} ({:08X}) {}", name ? name : "", a_actor->GetFormID(),
+                     text.empty() ? "follows all the rules again" : text);
+    }
+}  // namespace
+
 void Skin::Distribution::ShowSkin(RE::Actor* a_actor, RE::NiAVObject* a_root, const std::optional<std::string>& a_skin,
                                   const std::string_view a_source) {
+    // A part attached to the 3D is scanned with all the rest, so what was taken off no longer counts
+    auto* const whole{a_actor->Get3D(false)};
+    const bool scanWhole{whole && IsUnder(a_root, whole)};
+    const bool newPaths{RememberPaths(a_actor, ScanSkinPaths(a_actor, scanWhole ? whole : a_root), scanWhole)};
     const auto resolved{Resolve(a_actor, a_skin)};
+    const auto* const mix{resolved.any ? &resolved.mix : nullptr};
+
+    LogExclusion(a_actor, resolved);
 
     {
         std::lock_guard lock{g_lock};
 
-        g_shownNames.insert_or_assign(a_actor->GetFormID(), resolved.base ? resolved.baseSource.skin : std::string{});
+        g_shownNames.insert_or_assign(a_actor->GetFormID(), resolved.any ? resolved.baseSource.skin : std::string{});
     }
 
-    Apply(a_actor, a_root, resolved.any ? &resolved.mix : nullptr, a_source);
+    Apply(a_actor, a_root, mix, resolved.paths, a_source);
+
+    if (!newPaths) return;
+
+    // The parts that got a skin before the paths changed follow the new rules too. They may be on screen already,
+    // so off the main thread that waits for the task phase
+    if (!stl::IsMainThread()) {
+        SKSE::GetTaskInterface()->AddTask([handle{a_actor->GetHandle()}] {
+            if (const auto actor{handle.get()}; actor && actor->Is3DLoaded()) {
+                ApplyForActor(actor.get(), actor->Get3D(false), "New skin paths");
+            }
+        });
+
+        return;
+    }
+
+    if (whole && whole != a_root) {
+        Apply(a_actor, whole, mix, resolved.paths, std::format("{} (whole 3D)", a_source));
+    }
 }
 
 Skin::Distribution::Resolved Skin::Distribution::Resolve(RE::Actor* a_actor, const std::optional<std::string>& a_skin) {
     const auto config{Parser::JSONParser::GetInstance().GetConfig()};
+    const auto rulesActor{RulesActor(a_actor)};
+    const auto subject{MakeSubject(rulesActor.get(), !a_skin && config->UsesPresets())};
+    const auto paths{GetPaths(a_actor, rulesActor.get())};
+    auto [exclusion, detail]{FindExclusion(subject, paths, *config)};
+    auto resolved{a_skin ? ResolveHandPick(a_actor, *a_skin, *config)
+                         : ResolveRules(subject, exclusion != Exclusion::kNone, *config)};
 
-    return a_skin ? ResolveHandPick(a_actor, *a_skin, *config) : ResolveRules(a_actor, *config);
+    resolved.exclusion = exclusion;
+    resolved.exclusionDetail = std::move(detail);
+    resolved.paths = {.ownPaths = resolved.byHand || exclusion != Exclusion::kNone || config->DoOwnTexturesGetSkins(),
+                      .cotrHead = subject.cotrHead || !paths.cotrPath.empty(),
+                      .female = subject.female};
+
+    if (!resolved.byHand && subject.teethIgnore) {
+        resolved.mix.gameParts[kTeeth] = true;
+        resolved.mix.teeth = nullptr;
+        resolved.fields[kTeeth] = {};
+        resolved.teethIgnored = true;
+    }
+
+    return resolved;
 }
 
 Skin::Distribution::RuleMiss Skin::Distribution::CheckRule(const Parser::Rule& a_rule, RE::Actor* a_actor) {
     const auto config{Parser::JSONParser::GetInstance().GetConfig()};
     const auto rulesActor{RulesActor(a_actor)};
+    const auto subject{MakeSubject(rulesActor.get(), !a_rule.presets.empty())};
+    const auto miss{Check(a_rule, subject, *config)};
 
-    return Check(a_rule, MakeSubject(rulesActor.get(), !a_rule.presets.empty()), *config);
+    if (miss == RuleMiss::kRuleOff || NamesNpc(a_rule, subject)) return miss;
+
+    if (FindExclusion(subject, GetPaths(a_actor, rulesActor.get()), *config).first != Exclusion::kNone) {
+        return RuleMiss::kNotNamed;
+    }
+
+    return miss;
+}
+
+void Skin::Distribution::ForgetPaths(RE::Actor* a_actor) {
+    if (!a_actor) return;
+
+    std::lock_guard lock{g_lock};
+
+    g_paths.erase(a_actor->GetFormID());
 }
 
 std::optional<std::string> Skin::Distribution::GetHandPick(RE::Actor* a_actor) {
@@ -513,8 +797,10 @@ void Skin::Distribution::SetSkinByHand(RE::Actor* a_actor, const std::string& a_
         g_states[a_actor->GetFormID()].handPick = a_skin;
     }
 
-    logger::info("{} gets the skin {} from the menu", a_actor->GetName(), a_skin.empty() ? "of the game" : a_skin);
+    logger::info("{} gets {} from the menu", a_actor->GetName(),
+                 a_skin.empty() ? std::string{"their default skin"} : "the skin " + a_skin);
     ApplyCurrent(a_actor);
+    Diagnostics::LogActor(a_actor, "after a skin was picked in the menu");
 }
 
 void Skin::Distribution::Reroll(RE::Actor* a_actor) {
@@ -528,6 +814,7 @@ void Skin::Distribution::Reroll(RE::Actor* a_actor) {
 
     logger::info("{} gets new picks from the rules", a_actor->GetName());
     ApplyCurrent(a_actor);
+    Diagnostics::LogActor(a_actor, "after a re-roll");
 }
 
 std::size_t Skin::Distribution::RerollAll(const std::vector<RE::Actor*>& a_loaded) {
@@ -684,6 +971,8 @@ void Skin::Distribution::RevertState(SKSE::SerializationInterface*) {
 
     g_states.clear();
     g_shownNames.clear();
+    g_paths.clear();
+    g_loggedExclusions.clear();
     g_globalSeed = 0;
 }
 

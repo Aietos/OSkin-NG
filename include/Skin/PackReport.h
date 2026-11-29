@@ -3,7 +3,17 @@
 #include "Skin/Packs.h"
 
 namespace Skin::PackReport {
-    enum Part : std::size_t { kBody, kHands, kHead, kVampireHead, kGenitals, kTeeth, kPartTotal };
+    enum Part : std::size_t {
+        kBody,
+        kHands,
+        kHead,
+        kVampireHead,
+        kFemaleGenitals,
+        kMaleGenitals,
+        kTeeth,
+        kEars,
+        kPartTotal
+    };
     enum Channel : std::size_t { kDiffuse, kNormal, kSubsurface, kSpecular, kChannelTotal };
 
     struct Cell {

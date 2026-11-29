@@ -3,10 +3,28 @@
 #include "STL.h"
 #include "Skin/Archives.h"
 
+std::string Skin::Packs::Normalize(const std::string_view a_path) {
+    std::string path;
+    path.reserve(a_path.size());
+
+    for (const char c : a_path) {
+        const char normalized{c == '/' ? '\\' : stl::to_lower(c)};
+
+        if (normalized == '\\' && (path.empty() || path.back() == '\\')) continue;
+
+        path.push_back(normalized);
+    }
+
+    return path;
+}
+
 namespace {
+    using Skin::Packs::Normalize;
+
     constexpr std::string_view packsFolder{"Data\\Textures\\OSkin"};
     constexpr std::string_view characterPrefix{"actors\\character\\"};
     constexpr std::string_view packsPrefix{"oskin\\"};
+    constexpr std::string_view earsPrefix{"ears\\"};
 
     // Human, elf and orc races share the body mesh, beast races don't
     constexpr std::array<std::pair<std::string_view, std::string_view>, 18> sharedRaceFolders{{
@@ -30,22 +48,39 @@ namespace {
         {"maleorc", "male"},
     }};
 
+    constexpr auto vanillaCharacterFolders{std::to_array<std::string_view>(
+        {"argonianfemale", "argonianmale",   "beards",         "bretonfemale", "bretonmale",    "character assets",
+         "darkelffemale",  "darkelfmale",    "eyes",           "facegendata",  "facemods",      "female",
+         "femalebrows",    "femalechild",    "femaleold",      "femaleorc",    "gore",          "hair",
+         "highelffemale",  "highelfmale",    "imperialfemale", "imperialmale", "khajiitfemale", "khajiitmale",
+         "male",           "malebrows",      "malechild",      "maleold",      "manekin",       "mouth",
+         "orcmale",        "redguardfemale", "redguardmale",   "werewolf",     "woodelffemale", "woodelfmale"})};
+
+    // Mods put these on everyone, SOS and TNG genitals, RaceMenu overlays and SlaveTats
+    constexpr auto sharedModFolders{std::to_array<std::string_view>({"sos", "overlays", "slavetats"})};
+
+    // These are never an NPC's own skin, they hold the game's skin outside actors\character (Briarhearts, the
+    // blacksmith's apron) and creatures like the Vampire Lord
+    constexpr auto vanillaPrefixes{std::to_array<std::string_view>({"armor\\", "clothes\\", "actors\\"})};
+
+    constexpr std::string_view ubePrefix{"!ube\\"};
+    constexpr std::string_view rsvPrefix{"rsv\\"};
+    constexpr std::string_view trxPrefix{"[trx]"};
+
+    // TRX keeps a Default folder for the human races and one for each race that differs. Beast races and werewolves
+    // have their own meshes, the afflicted their own look
+    constexpr auto trxOwnFolders{std::to_array<std::string_view>({"argonian", "khajiit", "werewolf", "afflicted"})};
+
+    // UBE 2.0's own folders under !UBE, the other folders there are NPC mods' own skins
+    constexpr auto ubeFolders{std::to_array<std::string_view>(
+        {"body", "head", "head ao", "gash", "nails", "custom_scars", "paint", "[spaz490]"})};
+
     std::vector<Skin::Packs::Pack> g_packs;
 
-    std::string Normalize(std::string_view a_path) {
-        std::string path;
-        path.reserve(a_path.size());
-
-        for (const char c : a_path) {
-            const char normalized{c == '/' ? '\\' : stl::to_lower(c)};
-
-            if (normalized == '\\' && (path.empty() || path.back() == '\\')) continue;
-
-            path.push_back(normalized);
-        }
-
-        return path;
-    }
+    // Set by Scan, the menus offer parts few setups have only when a pack has their files
+    bool g_anyEars{false};
+    bool g_anyFemaleGenitals{false};
+    bool g_anyMaleGenitals{false};
 
     void MarkSex(Skin::Packs::Pack& a_pack, const std::string_view a_key) {
         const auto slash{a_key.find('\\')};
@@ -96,6 +131,78 @@ namespace {
 
         return a_key;
     }
+
+    constexpr std::size_t maxWeightSteps{100};
+
+    // "female\femalebody_7_msn.dds" is step 7 of "female\femalebody_1_msn.dds", the first number in the file name
+    // between an underscore and an underscore or the extension counts
+    std::optional<std::pair<std::string, std::size_t>> ReadStep(const std::string_view a_key) {
+        const auto slash{a_key.rfind('\\')};
+        const auto start{slash == std::string_view::npos ? 0 : slash + 1};
+
+        for (auto underscore{a_key.find('_', start)}; underscore != std::string_view::npos;
+             underscore = a_key.find('_', underscore + 1)) {
+            auto end{underscore + 1};
+
+            while (end < a_key.size() && a_key[end] >= '0' && a_key[end] <= '9') ++end;
+
+            if (end == underscore + 1 || end >= a_key.size() || (a_key[end] != '_' && a_key[end] != '.')) continue;
+
+            std::size_t step{0};
+            std::from_chars(a_key.data() + underscore + 1, a_key.data() + end, step);
+
+            if (step == 0 || step > maxWeightSteps) return std::nullopt;
+
+            return std::pair{std::format("{}1{}", a_key.substr(0, underscore + 1), a_key.substr(end)), step};
+        }
+
+        return std::nullopt;
+    }
+
+    // Matches the steps the game picked for RSV's skins in a test, its own code can't be read. 11 steps are weights
+    // 0, 10 ... 100
+    std::size_t StepIndex(const float a_weight, const std::size_t a_count) {
+        const float scaled{std::clamp(a_weight, 0.0f, 100.0f) / 100.0f * static_cast<float>(a_count - 1)};
+
+        return static_cast<std::size_t>(std::lround(scaled));
+    }
+
+    // Files numbered _1 to _N of one name are weight steps, like the texture sets in a skin's swap list (RSV)
+    void FindWeightSteps(Skin::Packs::Pack& a_pack) {
+        std::unordered_map<std::string, std::vector<std::string>> steps;
+
+        for (const auto& [key, path] : a_pack.textures) {
+            if (const auto step{ReadStep(key)}) {
+                auto& list{steps[step->first]};
+
+                if (list.size() < step->second) list.resize(step->second);
+
+                list[step->second - 1] = path;
+            }
+        }
+
+        for (auto& [key, list] : steps) {
+            if (list.size() < 2) continue;
+
+            // A missing step takes the one below it, the lowest ones take the first one there is
+            for (std::size_t i{1}; i < list.size(); ++i) {
+                if (list[i].empty()) list[i] = list[i - 1];
+            }
+
+            for (auto i{list.size() - 1}; i > 0; --i) {
+                if (list[i - 1].empty()) list[i - 1] = list[i];
+            }
+
+            a_pack.steps.emplace(key, std::move(list));
+        }
+
+        if (!a_pack.steps.empty()) {
+            const auto& [key, list]{*a_pack.steps.begin()};
+
+            logger::info("The skin pack {} picks {} of its files by weight, like {} in {} steps", a_pack.name,
+                         a_pack.steps.size(), key, list.size());
+        }
+    }
 }  // namespace
 
 namespace {
@@ -111,61 +218,83 @@ namespace {
         return key;
     }
 
-    // A pack can also be a JSON file in oskin_packs that points at a folder another mod installs, so mod managers
-    // and collections can use a skin mod's files where they are. "folder" is under Data\Textures. "keyFolder" is
-    // the folder its files count as (female, male, bretonfemale...); without it the layout is read like a pack
-    // folder. "keys" gives single files another name, or skips them with an empty name.
+    // A JSON in oskin_packs makes packs of folders other mods install, so a skin mod's files can be used where they
+    // are. A file with "folder" is one pack named after the file, a file with "packs" holds several by name
     constexpr std::string_view linksFolder{"Data\\SKSE\\Plugins\\OSkin\\oskin_packs"};
 
+    constexpr auto linkKeys{std::to_array<std::string_view>({"folder", "keyFolder", "variant", "keys"})};
+
     struct Link {
-        std::string folder;
+        std::vector<std::string> folders;
         std::string keyFolder;
+        std::string variant;
         std::unordered_map<std::string, std::string> keys;
+    };
+
+    struct PackFolder {
+        fs::path folder;
+        std::string textureFolder;
     };
 
     // Linked packs' files are outside textures\OSkin, so their paths are kept to know them after a swap
     std::unordered_map<std::string, std::string> g_linkedKeys;
 
-    std::optional<Link> ReadLink(const fs::path& a_path, const std::string& a_name) {
-        stl::FilePtrManager file{a_path.c_str()};
+    std::string ToFolder(const std::string_view a_text, const bool a_textures) {
+        auto folder{Normalize(a_text)};
 
-        if (file.error() != 0) {
-            logger::warn("Couldn't open the linked skin pack {}", a_name);
+        while (folder.ends_with('\\')) folder.pop_back();
 
-            return std::nullopt;
-        }
+        if (!a_textures) return folder;
 
-        char buffer[4096];
-        rapidjson::FileReadStream stream(file.get(), buffer, std::size(buffer));
-        rapidjson::Document document;
+        return std::format("textures\\{}", TexturesRelative(folder));
+    }
 
-        if (document.ParseStream(stream).HasParseError() || !document.IsObject()) {
-            logger::warn("The linked skin pack {} isn't a valid JSON object", a_name);
+    std::optional<Link> ReadLink(const rapidjson::Value& a_value, const std::string& a_name) {
+        if (!a_value.IsObject()) {
+            logger::warn("The linked skin pack {} isn't a JSON object", a_name);
 
             return std::nullopt;
         }
 
-        const auto folder{document.FindMember("folder")};
+        for (auto member{a_value.MemberBegin()}; member != a_value.MemberEnd(); ++member) {
+            if (std::ranges::find(linkKeys, std::string_view{member->name.GetString()}) == linkKeys.end()) {
+                logger::warn("The linked skin pack {} has the unknown key \"{}\", it's ignored", a_name,
+                             member->name.GetString());
+            }
+        }
 
-        if (folder == document.MemberEnd() || !folder->value.IsString()) {
+        Link link;
+
+        if (const auto folder{a_value.FindMember("folder")}; folder != a_value.MemberEnd()) {
+            if (folder->value.IsString()) {
+                link.folders.push_back(ToFolder(folder->value.GetString(), true));
+            } else if (folder->value.IsArray()) {
+                for (const auto& entry : folder->value.GetArray()) {
+                    if (entry.IsString()) link.folders.push_back(ToFolder(entry.GetString(), true));
+                }
+            }
+        }
+
+        if (link.folders.empty()) {
             logger::warn("The linked skin pack {} has no \"folder\"", a_name);
 
             return std::nullopt;
         }
 
-        Link link;
-        link.folder = std::format("textures\\{}", TexturesRelative(Normalize(folder->value.GetString())));
-
-        while (link.folder.ends_with('\\')) link.folder.pop_back();
-
-        if (const auto keyFolder{document.FindMember("keyFolder")};
-            keyFolder != document.MemberEnd() && keyFolder->value.IsString()) {
-            link.keyFolder = Normalize(keyFolder->value.GetString());
-
-            while (link.keyFolder.ends_with('\\')) link.keyFolder.pop_back();
+        if (const auto keyFolder{a_value.FindMember("keyFolder")};
+            keyFolder != a_value.MemberEnd() && keyFolder->value.IsString()) {
+            link.keyFolder = ToFolder(keyFolder->value.GetString(), false);
         }
 
-        if (const auto keys{document.FindMember("keys")}; keys != document.MemberEnd() && keys->value.IsObject()) {
+        if (const auto variant{a_value.FindMember("variant")}; variant != a_value.MemberEnd()) {
+            if (variant->value.IsString()) {
+                link.variant = Normalize(variant->value.GetString());
+            } else {
+                logger::warn("The linked skin pack {} has a \"variant\" that isn't one word, it's ignored", a_name);
+            }
+        }
+
+        if (const auto keys{a_value.FindMember("keys")}; keys != a_value.MemberEnd() && keys->value.IsObject()) {
             for (auto member{keys->value.MemberBegin()}; member != keys->value.MemberEnd(); ++member) {
                 if (member->value.IsString()) {
                     link.keys.emplace(Normalize(member->name.GetString()), Normalize(member->value.GetString()));
@@ -176,76 +305,187 @@ namespace {
         return link;
     }
 
-    // A pack's files are its folder's and the archives' under textures\OSkin\<pack>. The folder is empty for a pack
-    // only in archives
-    void AddPack(Skin::Packs::Pack&& a_pack, const fs::path& a_folder, const std::string& a_textureFolder,
-                 const Link* a_link, const std::vector<std::string>& a_archiveFiles = {}) {
-        std::error_code error;
+    std::vector<std::pair<std::string, Link>> ReadLinkFile(const fs::path& a_path) {
+        const auto fileName{ToUtf8(a_path.filename())};
+        stl::FilePtrManager file{a_path.c_str()};
 
-        // Sorted, so when two files give the same key the first in alphabetical order wins every time. A file both
-        // loose and in an archive is one path, and the game loads the loose one
-        std::set<std::string> files;
+        if (file.error() != 0) {
+            logger::warn("Couldn't open {}", fileName);
 
-        if (!a_folder.empty()) {
-            for (const auto& file : fs::recursive_directory_iterator(a_folder, error)) {
-                if (!file.is_regular_file(error)) continue;
+            return {};
+        }
 
-                auto relative{Normalize(ToUtf8(file.path().lexically_relative(a_folder)))};
+        char buffer[4096];
+        rapidjson::FileReadStream bis(file.get(), buffer, std::size(buffer));
+        rapidjson::AutoUTFInputStream<unsigned, rapidjson::FileReadStream> eis(bis);
+        rapidjson::Document document;
 
-                if (relative.ends_with(".dds")) {
-                    files.insert(std::move(relative));
-                }
+        if (document.ParseStream<0, rapidjson::AutoUTF<unsigned>>(eis).HasParseError() || !document.IsObject()) {
+            logger::warn("{} isn't a valid JSON object", fileName);
+
+            return {};
+        }
+
+        std::vector<std::pair<std::string, Link>> links;
+
+        const auto packs{document.FindMember("packs")};
+
+        if (packs == document.MemberEnd()) {
+            const auto name{ToUtf8(a_path.stem())};
+
+            if (auto link{ReadLink(document, name)}) {
+                links.emplace_back(name, std::move(*link));
+            }
+
+            return links;
+        }
+
+        if (!packs->value.IsObject()) {
+            logger::warn("{}: \"packs\" should be an object of packs by name", fileName);
+
+            return links;
+        }
+
+        if (document.MemberCount() > 1) {
+            logger::warn("{} has \"packs\", its other keys are ignored", fileName);
+        }
+
+        for (auto pack{packs->value.MemberBegin()}; pack != packs->value.MemberEnd(); ++pack) {
+            const std::string name{pack->name.GetString()};
+
+            if (auto link{ReadLink(pack->value, name)}) {
+                links.emplace_back(name, std::move(*link));
             }
         }
 
-        if (error) {
-            logger::error("Couldn't read all of {}: {}", ToUtf8(a_folder), error.message());
+        return links;
+    }
+
+    // A file's key, and whether it was renamed. A renamed file wins over a file that already has that name
+    std::pair<std::string, bool> LinkedKey(const Link& a_link, const std::string& a_relative) {
+        if (const auto renamed{a_link.keys.find(a_relative)}; renamed != a_link.keys.end()) {
+            return {renamed->second, true};
         }
 
+        auto name{a_relative};
+        bool variant{false};
+
+        // The variant's word is taken out of the file name, so MaleBodyFantasy_1.dds stands in for malebody_1.dds
+        if (!a_link.variant.empty()) {
+            const auto slash{a_relative.rfind('\\')};
+            const auto start{slash == std::string::npos ? 0 : slash + 1};
+
+            for (auto found{name.find(a_link.variant, start)}; found != std::string::npos;
+                 found = name.find(a_link.variant, start)) {
+                name.erase(found, a_link.variant.size());
+                variant = true;
+            }
+        }
+
+        if (a_link.keyFolder.empty()) return {std::string{StripModLayout(name)}, variant};
+
+        return {std::format("{}\\{}", a_link.keyFolder, name), variant};
+    }
+
+    // A pack under textures\OSkin also has its files in the archives the game mounts. Its folder is empty when it's
+    // only in archives
+    void AddPack(Skin::Packs::Pack&& a_pack, const std::vector<PackFolder>& a_folders, const Link* a_link,
+                 const std::vector<std::string>& a_archiveFiles = {}) {
+        struct File {
+            std::string key;
+            std::string path;
+            bool renamed{false};
+            std::size_t folder{0};
+            std::size_t depth{0};
+        };
+
+        std::vector<File> files;
+        std::unordered_set<std::string> added;
+
+        const auto add = [&](std::string&& a_key, const std::string& a_relative, const bool a_renamed,
+                             const std::size_t a_folder) {
+            if (a_key.empty()) return;
+
+            // Elven ears match by file name, a race's own normal map in a subfolder loses to the shared one
+            if (auto ear{Skin::Packs::EarKey(a_key)}) {
+                a_key = std::move(*ear);
+            }
+
+            const auto depth{static_cast<std::size_t>(std::ranges::count(a_relative, '\\'))};
+
+            files.push_back({std::move(a_key), std::format("{}\\{}", a_folders[a_folder].textureFolder, a_relative),
+                             a_renamed, a_folder, depth});
+        };
+
+        for (std::size_t i{0}; i < a_folders.size(); ++i) {
+            const auto& [folder, textureFolder]{a_folders[i]};
+
+            if (folder.empty()) continue;
+
+            std::error_code error;
+
+            for (const auto& entry : fs::recursive_directory_iterator(folder, error)) {
+                if (!entry.is_regular_file(error)) continue;
+
+                auto relative{Normalize(ToUtf8(entry.path().lexically_relative(folder)))};
+
+                if (!relative.ends_with(".dds")) continue;
+
+                auto [key, renamed]{a_link ? LinkedKey(*a_link, relative)
+                                           : std::pair{std::string{StripModLayout(relative)}, false}};
+
+                add(std::move(key), relative, renamed, i);
+                added.insert(std::move(relative));
+            }
+
+            if (error) {
+                logger::error("Couldn't read all of {}: {}", ToUtf8(folder), error.message());
+            }
+        }
+
+        // The game loads one file for a path, loose over archives and one archive over another
         std::size_t fromArchives{0};
 
         for (const auto& relative : a_archiveFiles) {
-            if (files.insert(relative).second) ++fromArchives;
+            if (!added.insert(relative).second) continue;
+
+            add(std::string{StripModLayout(relative)}, relative, false, 0);
+            ++fromArchives;
         }
+
+        // Sorted, so when two files give the same key the same one wins every time
+        std::ranges::sort(files, [](const File& a_left, const File& a_right) {
+            return std::tie(a_right.renamed, a_left.folder, a_left.depth, a_left.path) <
+                   std::tie(a_left.renamed, a_right.folder, a_right.depth, a_right.path);
+        });
 
         constexpr std::size_t duplicatesLogged{5};
         std::size_t duplicates{0};
+        std::unordered_map<std::string, std::tuple<bool, std::size_t, std::size_t>> winners;
 
-        for (const auto& relative : files) {
-            std::string key{StripModLayout(relative)};
-
-            if (a_link) {
-                if (const auto renamed{a_link->keys.find(relative)}; renamed != a_link->keys.end()) {
-                    key = renamed->second;
-                } else if (!a_link->keyFolder.empty()) {
-                    key = std::format("{}\\{}", a_link->keyFolder, relative);
-                }
-            }
-
-            if (key.empty()) continue;
-
-            if (const auto existing{a_pack.textures.find(key)}; existing != a_pack.textures.end()) {
-                if (++duplicates <= duplicatesLogged) {
-                    logger::warn("The skin pack {} has two files for {}, {} is used and {} isn't", a_pack.name, key,
-                                 existing->second, relative);
+        for (auto& file : files) {
+            if (const auto existing{a_pack.textures.find(file.key)}; existing != a_pack.textures.end()) {
+                if (winners[file.key] == std::tuple{file.renamed, file.folder, file.depth} &&
+                    ++duplicates <= duplicatesLogged) {
+                    logger::warn("The skin pack {} has two files for {}, {} is used and {} isn't", a_pack.name,
+                                 file.key, existing->second, file.path);
                 }
 
                 continue;
             }
 
-            MarkSex(a_pack, key);
+            MarkSex(a_pack, file.key);
 
-            if (key.starts_with("!ube\\")) {
+            if (file.key.starts_with("!ube\\")) {
                 a_pack.ube = true;
             }
 
-            auto path{std::format("{}\\{}", a_textureFolder, relative)};
-
             if (a_link) {
-                g_linkedKeys.emplace(TexturesRelative(path), key);
+                g_linkedKeys.emplace(TexturesRelative(file.path), file.key);
             }
 
-            a_pack.textures.emplace(std::move(key), std::move(path));
+            winners.emplace(file.key, std::tuple{file.renamed, file.folder, file.depth});
+            a_pack.textures.emplace(std::move(file.key), std::move(file.path));
         }
 
         a_pack.duplicateFiles = duplicates;
@@ -262,14 +502,47 @@ namespace {
             return;
         }
 
+        std::string linked;
+
+        for (const auto& [folder, textureFolder] : a_folders) {
+            linked += std::format("{} {}", linked.empty() ? ", linked to" : " and", textureFolder);
+        }
+
         logger::info("Found the skin pack {} with {} textures ({}{}){}", a_pack.name, a_pack.textures.size(),
                      a_pack.female && a_pack.male ? "female and male"
                      : a_pack.female              ? "female"
                      : a_pack.male                ? "male"
                                                   : "no female or male files",
-                     fromArchives > 0 ? std::format(", {} from archives", fromArchives) : "",
-                     a_link ? std::format(", linked to {}", a_link->folder) : "");
+                     fromArchives > 0 ? std::format(", {} from archives", fromArchives) : "", a_link ? linked : "");
+        FindWeightSteps(a_pack);
         g_packs.push_back(std::move(a_pack));
+    }
+
+    void AddLinkedPack(const std::string& a_name, const Link& a_link) {
+        if (Skin::Packs::FindPack(a_name)) {
+            logger::warn("The linked skin pack {} has the name of another pack, it's skipped", a_name);
+            return;
+        }
+
+        std::vector<PackFolder> folders;
+
+        for (const auto& textureFolder : a_link.folders) {
+            fs::path folder{fs::path{"Data"} / fs::path{textureFolder}};
+            std::error_code error;
+
+            if (fs::is_directory(folder, error)) {
+                folders.push_back({std::move(folder), textureFolder});
+            } else {
+                logger::info("The linked skin pack {} points to {}, which isn't installed", a_name, textureFolder);
+            }
+        }
+
+        if (folders.empty()) return;
+
+        Skin::Packs::Pack pack;
+        pack.name = a_name;
+
+        AddPack(std::move(pack), folders, &a_link);
     }
 }  // namespace
 
@@ -289,7 +562,7 @@ void Skin::Packs::Scan() {
 
             Pack pack;
             pack.name = ToUtf8(folder.path().filename());
-            const auto textureFolder{std::format("textures\\OSkin\\{}", pack.name)};
+            auto textureFolder{std::format("textures\\OSkin\\{}", pack.name)};
             std::vector<std::string> archiveFiles;
 
             if (const auto inArchives{archives.find(Normalize(pack.name))}; inArchives != archives.end()) {
@@ -297,7 +570,7 @@ void Skin::Packs::Scan() {
                 archives.erase(inArchives);
             }
 
-            AddPack(std::move(pack), folder.path(), textureFolder, nullptr, archiveFiles);
+            AddPack(std::move(pack), {{folder.path(), std::move(textureFolder)}}, nullptr, archiveFiles);
         }
 
         if (error) {
@@ -311,7 +584,7 @@ void Skin::Packs::Scan() {
         Pack pack;
         pack.name = name;
 
-        AddPack(std::move(pack), {}, std::format("textures\\OSkin\\{}", name), nullptr, files);
+        AddPack(std::move(pack), {{fs::path{}, std::format("textures\\OSkin\\{}", name)}}, nullptr, files);
     }
 
     error.clear();
@@ -320,36 +593,32 @@ void Skin::Packs::Scan() {
         for (const auto& entry : fs::directory_iterator(links, error)) {
             if (!entry.is_regular_file(error) || entry.path().extension() != ".json") continue;
 
-            const auto name{ToUtf8(entry.path().stem())};
-
-            if (FindPack(name)) {
-                logger::warn("The linked skin pack {} has the name of a pack folder, it's skipped", name);
-                continue;
+            for (const auto& [name, link] : ReadLinkFile(entry.path())) {
+                AddLinkedPack(name, link);
             }
-
-            const auto link{ReadLink(entry.path(), name)};
-
-            if (!link) continue;
-
-            const fs::path folder{fs::path{"Data"} / fs::path{link->folder}};
-
-            if (!fs::is_directory(folder, error)) {
-                logger::info("The linked skin pack {} points to {}, which isn't installed", name, link->folder);
-                error.clear();
-                continue;
-            }
-
-            Pack pack;
-            pack.name = name;
-
-            AddPack(std::move(pack), folder, link->folder, &*link);
         }
     }
 
     std::ranges::sort(g_packs, {}, &Pack::name);
+
+    const auto any = [](bool (*a_isKey)(std::string_view)) {
+        return std::ranges::any_of(g_packs, [=](const Pack& a_pack) {
+            return std::ranges::any_of(a_pack.textures | std::views::keys, a_isKey);
+        });
+    };
+
+    g_anyEars = any(IsEarKey);
+    g_anyFemaleGenitals = any(IsFemaleGenitalKey);
+    g_anyMaleGenitals = any(IsMaleGenitalKey);
 }
 
 const std::vector<Skin::Packs::Pack>& Skin::Packs::GetAll() { return g_packs; }
+
+bool Skin::Packs::AnyHasEars() { return g_anyEars; }
+
+bool Skin::Packs::AnyHasFemaleGenitals() { return g_anyFemaleGenitals; }
+
+bool Skin::Packs::AnyHasMaleGenitals() { return g_anyMaleGenitals; }
 
 const Skin::Packs::Pack* Skin::Packs::FindPack(const std::string_view a_name) {
     const auto pack{std::ranges::find_if(g_packs, [=](const Pack& a_pack) { return stl::cmp(a_pack.name, a_name); })};
@@ -362,6 +631,12 @@ bool Skin::Packs::IsPackPath(const std::string_view a_texturePath) {
     const auto relative{TexturesRelative(path)};
 
     return relative.starts_with(packsPrefix) || g_linkedKeys.contains(std::string{relative});
+}
+
+bool Skin::Packs::IsLinkedPath(const std::string_view a_texturePath) {
+    const auto path{Normalize(a_texturePath)};
+
+    return g_linkedKeys.contains(std::string{TexturesRelative(path)});
 }
 
 std::string Skin::Packs::ToPackKey(const std::string_view a_texturePath) {
@@ -382,15 +657,96 @@ std::string Skin::Packs::ToPackKey(const std::string_view a_texturePath) {
         key = packEnd == std::string_view::npos ? std::string_view{} : StripModLayout(key.substr(packEnd + 1));
     }
 
+    if (auto ear{EarKey(key)}) return std::move(*ear);
+
     return std::string{key};
+}
+
+// Goam's elven ears keep their file names in any folder, a skin patch's own folder or a race's subfolder
+std::optional<std::string> Skin::Packs::EarKey(const std::string_view a_key) {
+    const auto slash{a_key.rfind('\\')};
+    const auto file{slash == std::string_view::npos ? a_key : a_key.substr(slash + 1)};
+
+    if (!file.starts_with("goamear")) return std::nullopt;
+
+    return std::format("{}{}", earsPrefix, file);
+}
+
+bool Skin::Packs::IsEarKey(const std::string_view a_key) { return a_key.starts_with(earsPrefix); }
+
+namespace {
+    std::string_view FileName(const std::string_view a_key) {
+        const auto slash{a_key.rfind('\\')};
+
+        return slash == std::string_view::npos ? a_key : a_key.substr(slash + 1);
+    }
+}  // namespace
+
+// BHUNP's canal (VaginalAnalCanal) and 3BA's genital mesh, the outside is in the body texture
+bool Skin::Packs::IsFemaleGenitalKey(const std::string_view a_key) {
+    const auto file{FileName(a_key)};
+
+    return file.starts_with("femalebody_etc") || file.contains("vagina") ||
+           (file.starts_with("female") && file.contains("genital"));
+}
+
+// SOS and TNG, and the add-ons with their own folders (TRX for men and futa, ERF)
+bool Skin::Packs::IsMaleGenitalKey(const std::string_view a_key) {
+    const auto file{FileName(a_key)};
+
+    if (IsFemaleGenitalKey(a_key)) return false;
+
+    return a_key.starts_with("sos\\") || a_key.starts_with(trxPrefix) || a_key.starts_with("erf_futanari\\") ||
+           file.contains("genital") || file.contains("schlong") || file.contains("shlong");
+}
+
+bool Skin::Packs::IsGenitalKey(const std::string_view a_key) {
+    return IsFemaleGenitalKey(a_key) || IsMaleGenitalKey(a_key);
 }
 
 bool Skin::Packs::IsSharedRaceFolder(const std::string_view a_folder) {
     return std::ranges::any_of(sharedRaceFolders, [=](const auto& a_race) { return a_race.first == a_folder; });
 }
 
-const std::string* Skin::Packs::Find(const Pack& a_pack, const std::string& a_key) {
-    if (const auto texture{a_pack.textures.find(a_key)}; texture != a_pack.textures.end()) return &texture->second;
+const std::string* Skin::Packs::Find(const Pack& a_pack, const std::string& a_key, const float a_weight) {
+    // Any step's path finds the step for this NPC's weight, an NPC wearing RSV's skin shows one of its steps
+    const auto lookup = [&](const std::string& a_lookupKey) -> const std::string* {
+        const auto step{ReadStep(a_lookupKey)};
+
+        if (step) {
+            if (const auto steps{a_pack.steps.find(step->first)}; steps != a_pack.steps.end()) {
+                return &steps->second[StepIndex(a_weight, steps->second.size())];
+            }
+        }
+
+        if (const auto texture{a_pack.textures.find(a_lookupKey)}; texture != a_pack.textures.end()) {
+            return &texture->second;
+        }
+
+        // A pack with one file covers every step
+        if (step && step->second != 1) {
+            if (const auto first{a_pack.textures.find(step->first)}; first != a_pack.textures.end()) {
+                return &first->second;
+            }
+        }
+
+        return nullptr;
+    };
+
+    if (const auto* const texture{lookup(a_key)}) return texture;
+
+    if (a_key.starts_with(trxPrefix)) {
+        const auto fileStart{a_key.rfind('\\')};
+        const auto raceStart{fileStart == std::string::npos ? fileStart : a_key.rfind('\\', fileStart - 1)};
+
+        if (raceStart == std::string::npos) return nullptr;
+
+        const std::string_view race{std::string_view{a_key}.substr(raceStart + 1, fileStart - raceStart - 1)};
+
+        if (race == "default" || std::ranges::find(trxOwnFolders, race) != trxOwnFolders.end()) return nullptr;
+
+        return lookup(std::format("{}\\default{}", a_key.substr(0, raceStart), a_key.substr(fileStart)));
+    }
 
     const auto slash{a_key.find('\\')};
 
@@ -405,10 +761,148 @@ const std::string* Skin::Packs::Find(const Pack& a_pack, const std::string& a_ke
     for (const auto& [race, shared] : sharedRaceFolders) {
         if (folder != race) continue;
 
-        const auto texture{a_pack.textures.find(std::format("{}\\{}", shared, file))};
-
-        return texture == a_pack.textures.end() ? nullptr : &texture->second;
+        return lookup(std::format("{}\\{}", shared, file));
     }
 
     return nullptr;
+}
+
+namespace {
+    bool IsVanillaFolder(const std::string_view a_folder) {
+        return std::ranges::find(vanillaCharacterFolders, a_folder) != vanillaCharacterFolders.end() ||
+               std::ranges::find(sharedModFolders, a_folder) != sharedModFolders.end() ||
+               Skin::Packs::IsSharedRaceFolder(a_folder);
+    }
+
+    bool IsRaceFolder(const std::string_view a_folder) {
+        return a_folder == "female" || a_folder == "male" || a_folder == "femaleold" || a_folder == "maleold" ||
+               Skin::Packs::IsSharedRaceFolder(a_folder);
+    }
+
+    std::string_view SexFolder(const std::string_view a_folder) {
+        for (const auto& [race, shared] : sharedRaceFolders) {
+            if (a_folder == race) return shared;
+        }
+
+        if (a_folder.ends_with("female")) return "female";
+
+        if (a_folder.ends_with("male")) return "male";
+
+        return {};
+    }
+
+    // RSV's folders hold the game's skin by race, age (young\<race>, old\<race>, head normal maps for the race's own
+    // head) or build (nomusclesfemale), never one NPC's own
+    Skin::Packs::GamePath ReadRsvPath(const std::string_view a_key) {
+        auto rest{a_key.substr(rsvPrefix.size())};
+
+        if (rest.starts_with("old\\") || rest.starts_with("young\\")) {
+            rest = rest.substr(rest.find('\\') + 1);
+        }
+
+        const auto slash{rest.find('\\')};
+
+        if (slash == std::string_view::npos || rest.find('\\', slash + 1) != std::string_view::npos) {
+            return {.key = std::string{a_key}};
+        }
+
+        const auto folder{rest.substr(0, slash)};
+        const auto file{rest.substr(slash + 1)};
+        // A folder like asianfemale doesn't tell the head's race, and each race's head is its own mesh
+        const bool headNormal{file.contains("head") && file.ends_with("_msn.dds")};
+        const auto sex{SexFolder(folder)};
+        const auto raceKey{IsRaceFolder(folder)        ? std::string{rest}
+                           : sex.empty() || headNormal ? std::string{}
+                                                       : std::format("{}\\{}", sex, file)};
+
+        if (raceKey.empty()) return {.key = std::string{a_key}};
+
+        return {.key = std::string{a_key}, .raceKey = raceKey, .kind = Skin::Packs::PathKind::kRaceFolder};
+    }
+}  // namespace
+
+Skin::Packs::GamePath Skin::Packs::ReadGamePath(const std::string_view a_texturePath) {
+    const auto path{Normalize(a_texturePath)};
+    const auto relative{TexturesRelative(path)};
+
+    if (relative.starts_with(packsPrefix)) return {.key = ToPackKey(a_texturePath)};
+
+    // Never an NPC's own skin, a pack's ears fit them whatever folder they're in
+    if (auto ear{EarKey(relative)}) return {.key = std::move(*ear)};
+
+    if (relative.starts_with(ubePrefix)) {
+        const auto rest{relative.substr(ubePrefix.size())};
+        const auto slash{rest.find('\\')};
+        const bool ube{slash == std::string_view::npos ||
+                       std::ranges::find(ubeFolders, rest.substr(0, slash)) != ubeFolders.end()};
+
+        return {.key = std::string{relative}, .kind = ube ? PathKind::kVanilla : PathKind::kOwn};
+    }
+
+    // Genital add-ons like TRX keep everyone's files in their own folders, so those never count as own textures
+    if (!relative.starts_with(characterPrefix)) {
+        const bool vanilla{IsGenitalKey(relative) || std::ranges::any_of(vanillaPrefixes, [&](const auto a_prefix) {
+                               return relative.starts_with(a_prefix);
+                           })};
+
+        return {.key = std::string{relative}, .kind = vanilla ? PathKind::kVanilla : PathKind::kOwn};
+    }
+
+    const auto key{relative.substr(characterPrefix.size())};
+    const auto first{key.find('\\')};
+
+    if (first != std::string_view::npos && IsVanillaFolder(key.substr(0, first))) return {.key = std::string{key}};
+
+    if (key.starts_with(rsvPrefix)) return ReadRsvPath(key);
+
+    const auto second{first == std::string_view::npos ? first : key.find('\\', first + 1)};
+
+    // A custom race's folder holds the files like the game's own, as in <race>\female\femalebody_1.dds. One NPC's
+    // skin goes in folders like <npc>\body or <npc>\female\complexions
+    if (second != std::string_view::npos && key.find('\\', second + 1) == std::string_view::npos &&
+        IsRaceFolder(key.substr(first + 1, second - first - 1))) {
+        return {.key = std::string{key}, .raceKey = std::string{key.substr(first + 1)}, .kind = PathKind::kRaceFolder};
+    }
+
+    return {.key = std::string{key}, .kind = PathKind::kOwn};
+}
+
+std::vector<std::string> Skin::Packs::OwnPathKeys(const std::string_view a_key, const bool a_skin,
+                                                  const bool a_female) {
+    const auto slash{a_key.rfind('\\')};
+    const auto file{slash == std::string_view::npos ? a_key : a_key.substr(slash + 1)};
+
+    if (!a_skin) return {std::format("mouth\\{}", file)};
+
+    // Each race's head is its own mesh, and an own path doesn't tell the race
+    if (file.contains("head") && file.ends_with("_msn.dds")) return {};
+
+    // NPC mods for UBE keep the body, hands and head files in any of their folders
+    if (a_key.starts_with(ubePrefix)) {
+        return {std::format("{}body\\{}", ubePrefix, file), std::format("{}head\\{}", ubePrefix, file)};
+    }
+
+    if (file.contains("female")) return {std::format("female\\{}", file)};
+
+    if (file.contains("male")) return {std::format("male\\{}", file)};
+
+    // Women's heads use male\blankdetailmap.dds too
+    return {std::format("{}\\{}", a_female ? "female" : "male", file),
+            std::format("{}\\{}", a_female ? "male" : "female", file)};
+}
+
+bool Skin::Packs::IsCotrPath(const std::string_view a_path) {
+    const auto path{Normalize(a_path)};
+    std::string_view rest{path};
+
+    // Charmers of the Reach keeps its head in !COR folders, the NPC mods made from it in !COR_Male or cotr
+    for (auto slash{rest.find('\\')}; slash != std::string_view::npos; slash = rest.find('\\')) {
+        const auto folder{rest.substr(0, slash)};
+
+        if (folder == "!cor" || folder.starts_with("!cor_") || folder == "cotr" || folder == "!cotr") return true;
+
+        rest.remove_prefix(slash + 1);
+    }
+
+    return false;
 }

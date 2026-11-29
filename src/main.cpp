@@ -1,7 +1,6 @@
 #include "API/Links.h"
 #include "Config/Config.h"
 #include "STL.h"
-#include "Skin/Diagnostics.h"
 #include "Skin/Distribution.h"
 #include "Skin/Hooks.h"
 #include "Skin/Packs.h"
@@ -97,7 +96,6 @@ namespace {
                 }
 
                 Skin::Hooks::Install();
-                Skin::Diagnostics::Register();
                 UI::Register();
 
                 return;

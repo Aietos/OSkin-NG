@@ -15,9 +15,14 @@ namespace {
     constexpr ImGuiMCP::ImVec4 kHintText{0.7f, 0.7f, 0.75f, 1.0f};
     constexpr ImGuiMCP::ImVec4 kDimText{0.55f, 0.55f, 0.6f, 1.0f};
 
-    constexpr std::array<const char*, kPartTotal> kPartLabels{"oskin_packs_part_body",     "oskin_packs_part_hands",
-                                                              "oskin_packs_part_head",     "oskin_packs_part_vampire",
-                                                              "oskin_packs_part_genitals", "oskin_packs_part_teeth"};
+    constexpr std::array<const char*, kPartTotal> kPartLabels{"oskin_packs_part_body",
+                                                              "oskin_packs_part_hands",
+                                                              "oskin_packs_part_head",
+                                                              "oskin_packs_part_vampire",
+                                                              "oskin_packs_part_female_genitals",
+                                                              "oskin_packs_part_male_genitals",
+                                                              "oskin_packs_part_teeth",
+                                                              "oskin_packs_part_ears"};
 
     constexpr std::array<const char*, kChannelTotal> kChannelColumns{"oskin_mix_diffuse", "oskin_mix_normal",
                                                                      "oskin_mix_subsurface", "oskin_mix_specular"};
@@ -70,12 +75,19 @@ namespace {
 
     bool HasTeeth(const Report& a_report) { return std::ranges::any_of(a_report.female.cells[kTeeth], &Cell::Has); }
 
+    bool HasEars(const Report& a_report) { return std::ranges::any_of(a_report.female.cells[kEars], &Cell::Has); }
+
+    // Only used for packs without a sex, whose genitals can only be a futa add-on's, filed for both sexes
+    bool HasMaleGenitals(const Report& a_report) {
+        return std::ranges::any_of(a_report.female.cells[kMaleGenitals], &Cell::Has);
+    }
+
     std::vector<std::string> Warnings(const Skin::Packs::Pack& a_pack, const Report& a_report,
                                       const Parser::Config& a_config) {
         std::vector<std::string> warnings;
 
-        // A teeth pack is fine without them, a mix takes its mouth
-        if (!a_pack.female && !a_pack.male && !HasTeeth(a_report)) {
+        // A teeth, ears or genitals pack is fine without them, a mix takes only that part from it
+        if (!a_pack.female && !a_pack.male && !HasTeeth(a_report) && !HasEars(a_report) && !HasMaleGenitals(a_report)) {
             warnings.push_back(Translate("oskin_packs_no_sex"));
         }
 
@@ -302,6 +314,14 @@ namespace {
 
         if (!a_pack.female && !a_pack.male && HasTeeth(a_report)) {
             Note(kHintText, Translate("oskin_packs_teeth_only"));
+        }
+
+        if (!a_pack.female && !a_pack.male && HasEars(a_report)) {
+            Note(kHintText, Translate("oskin_packs_ears_only"));
+        }
+
+        if (!a_pack.female && !a_pack.male && HasMaleGenitals(a_report)) {
+            Note(kHintText, Translate("oskin_packs_male_genitals_only"));
         }
 
         if (a_report.otherFiles > 0) {

@@ -339,6 +339,20 @@ bool UI::PreviewPanel::IsLoading(RE::Actor* a_actor) {
     return shown != 0 && Skin::Loader::IsLoading(shown);
 }
 
+RE::Actor* UI::PreviewPanel::GetShownActor(RE::Actor* a_actor) {
+    auto& preview{Preview::Session::GetInstance()};
+    const auto shown{preview.IsPreviewing(a_actor) ? preview.GetShownActorID() : 0};
+    auto* const actor{shown != 0 ? RE::TESForm::LookupByID<RE::Actor>(shown) : nullptr};
+
+    return actor ? actor : a_actor;
+}
+
+bool UI::PreviewPanel::IsUndressed(RE::Actor* a_actor) {
+    auto& preview{Preview::Session::GetInstance()};
+
+    return preview.IsPreviewing(a_actor) && !preview.IsClothed();
+}
+
 void UI::PreviewPanel::Apply(RE::Actor* a_actor, const std::function<void()>& a_apply) {
     auto& preview{Preview::Session::GetInstance()};
 

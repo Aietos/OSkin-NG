@@ -8,6 +8,8 @@ namespace {
         static RE::NiAVObject* thunk(T* a_this, const bool a_backgroundLoading) {
             auto* const root{func(a_this, a_backgroundLoading)};
 
+            // The 3D was built again, so the skin paths the actor has start over from it
+            Skin::Distribution::ForgetPaths(a_this);
             Skin::Distribution::ApplyForActor(a_this, root, a_backgroundLoading ? "Load3D (background)" : "Load3D");
 
             return root;
@@ -64,7 +66,8 @@ namespace {
         }
     };
 
-    // Only plain prologue instructions, none of them reads relative to the instruction pointer
+    // Only plain prologue instructions, none of them reads relative to the instruction pointer. Any REX prefix (40 to
+    // 4F) only picks the registers, so the attach's 44 89 4C 24 20 (mov [rsp+20h], r9d) is as safe as the 4C one
     std::size_t InstructionLength(const std::uint8_t* a_code) {
         const auto op{a_code[0]};
 
@@ -72,7 +75,7 @@ namespace {
 
         if ((op == 0x40 || op == 0x41) && a_code[1] >= 0x50 && a_code[1] <= 0x57) return 2;
 
-        if (op != 0x48 && op != 0x4C) return 0;
+        if ((op & 0xF0) != 0x40) return 0;
 
         const auto opcode{a_code[1]};
         const auto modrm{a_code[2]};

@@ -32,10 +32,7 @@ namespace {
     std::optional<Part> PartOf(const std::string_view a_folder, const std::string_view a_stem) {
         if (a_folder == "mouth") return kTeeth;
 
-        if (a_folder == "sos" || a_stem.contains("genital") || a_stem.contains("schlong") ||
-            a_stem.contains("vagina")) {
-            return kGenitals;
-        }
+        if (a_folder == "ears") return kEars;
 
         if (a_stem.contains("head")) return a_stem.contains("vampire") ? kVampireHead : kHead;
 
@@ -108,7 +105,9 @@ namespace {
                 }
             }
 
-            const auto part{PartOf(folder, stem)};
+            const auto part{Skin::Packs::IsFemaleGenitalKey(path) ? std::optional{kFemaleGenitals}
+                            : Skin::Packs::IsMaleGenitalKey(path) ? std::optional{kMaleGenitals}
+                                                                  : PartOf(folder, stem)};
             const auto channel{ChannelOf(stem)};
 
             if (!part || !channel) {
@@ -142,14 +141,21 @@ namespace {
                 }
             }
 
-            // The mouth is the same for both sexes
-            if (*part == kTeeth) {
-                AddFile(report.female, kTeeth, *channel, folder);
-                AddFile(report.male, kTeeth, *channel, folder);
+            // The mouth and the elven ears are the same for both sexes
+            if (*part == kTeeth || *part == kEars) {
+                AddFile(report.female, *part, *channel, folder);
+                AddFile(report.male, *part, *channel, folder);
                 continue;
             }
 
             const auto female{IsFemale(folder, stem)};
+
+            // TRX's futa files are in a folder without a sex
+            if (!female && *part == kMaleGenitals) {
+                AddFile(report.female, *part, *channel, folder);
+                AddFile(report.male, *part, *channel, folder);
+                continue;
+            }
 
             if (!female) {
                 ++report.otherFiles;

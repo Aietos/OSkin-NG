@@ -21,6 +21,12 @@
     },
     "playerFollowsRules": {
       "$ref": "#/definitions/playerFollowsRules"
+    },
+    "ownTexturesGetSkins": {
+      "$ref": "#/definitions/ownTexturesGetSkins"
+    },
+    "excludedNpcsGetSkins": {
+      "$ref": "#/definitions/excludedNpcsGetSkins"
     }
   },
   "title": "OSkinConfigModel",
@@ -58,7 +64,7 @@
       "properties": {
         "base": {
           "$ref": "#/definitions/SkinName",
-          "description": "The pack everything not named below comes from."
+          "description": "The pack everything not named below comes from. Without it, everything not named below keeps the character's default skin, the one the game or their own mod gives them."
         },
         "diffuse": {
           "$ref": "#/definitions/SkinName",
@@ -87,18 +93,28 @@
         "teeth": {
           "$ref": "#/definitions/SkinName",
           "description": "The pack the mouth textures (actors\\character\\mouth) come from."
+        },
+        "ears": {
+          "$ref": "#/definitions/SkinName",
+          "description": "The pack the textures of Goam's elven ears come from. Without it, the ears follow the head."
+        },
+        "femaleGenitals": {
+          "$ref": "#/definitions/SkinName",
+          "description": "The pack the female genitals' own meshes take their textures from (BHUNP's canal, 3BA). The outside is part of the body texture. Without it, they follow the body."
+        },
+        "maleGenitals": {
+          "$ref": "#/definitions/SkinName",
+          "description": "The pack the male genitals take their textures from (SOS and TNG, TRX for men and futa, ERF). Without it, they follow the body."
         }
       },
-      "required": [
-        "base"
-      ],
+      "minProperties": 1,
       "type": "object"
     },
     "SkinRule": {
       "additionalProperties": false,
       "properties": {
         "parts": {
-          "description": "The parts of the skin the rule sets: diffuse, normal, subsurface and specular for the whole body, head, headNormal, teeth. Without it, the whole skin, with the pack's other files (face detail maps, elders' maps).",
+          "description": "The parts of the skin the rule sets: diffuse, normal, subsurface and specular for the whole body, head, headNormal, teeth, ears (Goam's elven ears), femaleGenitals, maleGenitals. Without it, the whole skin, with the pack's other files (face detail maps, elders' maps).",
           "items": {
             "enum": [
               "diffuse",
@@ -107,7 +123,10 @@
               "specular",
               "head",
               "headNormal",
-              "teeth"
+              "teeth",
+              "ears",
+              "femaleGenitals",
+              "maleGenitals"
             ],
             "type": "string"
           },
@@ -138,6 +157,20 @@
         },
         "faction": {
           "description": "Only NPCs in one of these factions.",
+          "items": {
+            "$ref": "#/definitions/EditorID"
+          },
+          "type": "array"
+        },
+        "keyword": {
+          "description": "Only NPCs with one of these keywords, on the NPC or their race. SPID's keywords count.",
+          "items": {
+            "$ref": "#/definitions/EditorID"
+          },
+          "type": "array"
+        },
+        "voiceType": {
+          "description": "Only NPCs with one of these voice types.",
           "items": {
             "$ref": "#/definitions/EditorID"
           },
@@ -201,7 +234,7 @@
           "type": "array"
         },
         "gameSkin": {
-          "description": "true: the parts the rule sets keep the game's textures, in place of skins.",
+          "description": "true: the parts the rule sets keep the character's default textures (from the game or their own mod), in place of skins.",
           "type": "boolean"
         },
         "off": {
@@ -252,7 +285,7 @@
         "$ref": "#/definitions/SkinMix"
       },
       "default": {},
-      "description": "Named mixes of packs. A mix takes each part it names from that pack, and everything else from its base. A mix can't use a pack's name. Wherever a skin name goes, it can be a pack or a mix.",
+      "description": "Named mixes of packs. A mix takes each part it names from that pack, and everything else from its base, or without a base keeps the character's default skin there. A mix can't use a pack's name. Wherever a skin name goes, it can be a pack or a mix.",
       "propertyNames": {
         "$ref": "#/definitions/SkinName"
       },
@@ -266,7 +299,7 @@
     },
     "disableSkinDistribution": {
       "default": "none",
-      "description": "Turns the rules off for a sex, or for everyone. Valid values: \"none\", \"male\", \"female\", \"all\". Skins picked in the menu stay.",
+      "description": "Turns random skins off for a sex, or for everyone. Valid values: \"none\", \"male\", \"female\", \"all\". The rules still apply to everyone they fit, and skins picked in the menu stay.",
       "enum": [
         "none",
         "male",
@@ -278,6 +311,16 @@
     "playerFollowsRules": {
       "default": false,
       "description": "true: the player gets skins from the rules like an NPC, unless one was picked in the menu. false: only rules that name the player (Skyrim.esm 00000007 in npcFormID) apply to them.",
+      "type": "boolean"
+    },
+    "ownTexturesGetSkins": {
+      "default": false,
+      "description": "NPCs whose skin textures are in their own folders, not the game's (like textures\\actors\\character\\female). false: they keep their textures, unless a rule names them in npcFormID or a skin is picked for them in the menu. true: they get skins like any NPC. A pack file with the same name takes the place of each of their own.",
+      "type": "boolean"
+    },
+    "excludedNpcsGetSkins": {
+      "default": false,
+      "description": "NPCs with a Charmers of the Reach head, and NPCs with the RSVignore keyword. false: they keep their textures, unless a rule names them in npcFormID or a skin is picked for them in the menu. true: they get skins like any NPC. A Charmers of the Reach head never gets a pack's head files, they don't fit it.",
       "type": "boolean"
     }
   }

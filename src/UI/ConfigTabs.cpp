@@ -159,7 +159,7 @@ namespace {
                 const bool selected{value == distribution};
 
                 if (ImGuiMCP::Selectable(UI::Translations::Get(nameKey).c_str(), selected) && !selected) {
-                    OnSettingSaved(Parser::SetMasterConfigValue(DisableDistributionKey, value));
+                    OnSettingSaved(Parser::SaveSettingText(DisableDistributionKey, value));
                 }
 
                 if (selected) {
@@ -182,13 +182,13 @@ namespace {
     void RenderHotkeySetting(const Parser::Config& a_config) {
         if (const auto captured{UI::Menu::TakeCapturedHotkey()}) {
             if (*captured == kBackspace) {
-                OnSettingSaved(Parser::SetMasterConfigNumber("menuHotkey", 0));
+                OnSettingSaved(Parser::SaveSettingNumber("menuHotkey", 0));
             } else if (*captured != kEscape) {
                 if (const auto user{UI::KeyConflicts::FindUser(*captured)}; !user.empty()) {
                     g_keyRefused = Translate("oskin_settings_key_taken", {UI::Menu::GetKeyName(*captured), user});
                     logger::info("The menu key {} wasn't set, {} uses it", *captured, user);
                 } else {
-                    OnSettingSaved(Parser::SetMasterConfigNumber("menuHotkey", *captured));
+                    OnSettingSaved(Parser::SaveSettingNumber("menuHotkey", *captured));
                 }
             }
         }
@@ -422,7 +422,7 @@ void UI::ConfigTabs::RenderSettings() {
 
     if (bool follows{config->DoesPlayerFollowRules()};
         UI::Widgets::Checkbox(UI::Translations::Get("oskin_settings_player_rules").c_str(), &follows)) {
-        OnSettingSaved(Parser::SetMasterConfigValue(PlayerRulesKey, follows));
+        OnSettingSaved(Parser::SaveSettingBool(PlayerRulesKey, follows));
 
         // The player's skin follows the new setting at once, unless it was picked in the menu
         if (auto* const player{RE::PlayerCharacter::GetSingleton()};
@@ -435,10 +435,26 @@ void UI::ConfigTabs::RenderSettings() {
     VerticalSpace(0.6f);
 
     if (UI::Widgets::Checkbox(UI::Translations::Get("oskin_settings_show_blacklisted").c_str(), &show)) {
-        OnSettingSaved(Parser::SetMasterConfigValue(ShowBlacklistedKey, show));
+        OnSettingSaved(Parser::SaveSettingBool(ShowBlacklistedKey, show));
     }
 
     SettingHint("oskin_settings_show_blacklisted_hint");
+    VerticalSpace(0.6f);
+
+    if (bool own{config->DoOwnTexturesGetSkins()};
+        UI::Widgets::Checkbox(UI::Translations::Get("oskin_settings_own_textures").c_str(), &own)) {
+        OnSettingSaved(Parser::SaveSettingBool(Parser::OwnTexturesKey, own));
+    }
+
+    SettingHint("oskin_settings_own_textures_hint");
+    VerticalSpace(0.6f);
+
+    if (bool excluded{config->DoExcludedNpcsGetSkins()};
+        UI::Widgets::Checkbox(UI::Translations::Get("oskin_settings_excluded").c_str(), &excluded)) {
+        OnSettingSaved(Parser::SaveSettingBool(Parser::ExcludedNpcsKey, excluded));
+    }
+
+    SettingHint("oskin_settings_excluded_hint");
 
     VerticalSpace(1.4f);
     SectionHeader(UI::Translations::Get("oskin_settings_section_menu"));

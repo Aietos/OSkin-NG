@@ -3,6 +3,7 @@
 #include "Config/Config.h"
 #include "Skin/Distribution.h"
 #include "STL.h"
+#include "UI/Translations.h"
 #include "UI/Util.h"
 
 namespace {
@@ -19,6 +20,8 @@ namespace {
     std::string EditorID(const RE::TESForm* a_form) {
         switch (a_form->GetFormType()) {
             case RE::FormType::Race:
+            case RE::FormType::Keyword:
+            case RE::FormType::VoiceType:
                 return a_form->GetFormEditorID();
             default: {
                 const char* const editorID{stl::func ? stl::func(a_form->GetFormID()) : nullptr};
@@ -130,6 +133,29 @@ namespace {
         SortByLabel(List(a_kind));
     }
 
+    void BuildVoiceTypes(RE::TESDataHandler* a_dataHandler) {
+        for (const bool female : {true, false}) {
+            std::vector<Item> voices;
+
+            for (const auto* const voice : a_dataHandler->GetFormArray<RE::BGSVoiceType>()) {
+                if (!voice || voice->data.flags.all(RE::VOICE_TYPE_DATA::Flag::kFemale) != female) continue;
+
+                const std::string editorID{EditorID(voice)};
+
+                if (editorID.empty()) continue;
+
+                auto search{UI::Util::ToLowerWide(UI::Util::Utf8ToWide(editorID))};
+                voices.push_back({editorID, editorID, {}, std::move(search), female});
+            }
+
+            SortByLabel(voices);
+
+            auto heading{UI::Translations::Get(female ? "oskin_packs_women" : "oskin_packs_men")};
+            List(Kind::kVoiceType).push_back({std::move(heading), {}, {}, {}, female, true});
+            std::ranges::move(voices, std::back_inserter(List(Kind::kVoiceType)));
+        }
+    }
+
     void BuildSkins() {
         const auto config{Parser::JSONParser::GetInstance().GetConfig()};
         std::vector<std::pair<UI::Util::NameOrder, const Skin::Mix*>> skins;
@@ -144,11 +170,14 @@ namespace {
         for (const auto& [order, skin] : skins) {
             Add(Kind::kSkin, order.displayName, order.name);
 
-            if (skin->base->female) {
+            // A mix of only parts anyone can have is listed for both
+            const auto* const sexPack{skin->SexPack()};
+
+            if (!sexPack || sexPack->female) {
                 Add(Kind::kSkinFemale, order.displayName, order.name, {}, true);
             }
 
-            if (skin->base->male) {
+            if (!sexPack || sexPack->male) {
                 Add(Kind::kSkinMale, order.displayName, order.name);
             }
         }
@@ -162,13 +191,18 @@ namespace {
         BuildPlugins(dataHandler);
         BuildNpcs(dataHandler);
         BuildByEditorID<RE::TESFaction>(dataHandler, Kind::kFaction);
+        BuildByEditorID<RE::BGSKeyword>(dataHandler, Kind::kKeyword);
+        BuildVoiceTypes(dataHandler);
         BuildByEditorID<RE::TESRace>(dataHandler, Kind::kRace);
         BuildByEditorID<RE::TESClass>(dataHandler, Kind::kClass);
         BuildSkins();
 
-        logger::info("Config Editor lists: {} plugins, {} NPC records, {} factions, {} races, {} classes, {} skins",
-                     List(Kind::kPlugin).size(), List(Kind::kNpcRecord).size(), List(Kind::kFaction).size(),
-                     List(Kind::kRace).size(), List(Kind::kClass).size(), List(Kind::kSkin).size());
+        logger::info(
+            "Config Editor lists: {} plugins, {} NPC records, {} factions, {} keywords, {} voice types, {} races, {} "
+            "classes, {} skins",
+            List(Kind::kPlugin).size(), List(Kind::kNpcRecord).size(), List(Kind::kFaction).size(),
+            List(Kind::kKeyword).size(), List(Kind::kVoiceType).size() - 2, List(Kind::kRace).size(),
+            List(Kind::kClass).size(), List(Kind::kSkin).size());
         logger::info("Config Editor lists left out {} NPC records and {} races of children and creatures",
                      g_skippedNpcs, g_skippedRaces);
 
@@ -199,6 +233,25 @@ namespace {
                     if (rank.faction) {
                         values.emplace_back("", EditorID(rank.faction));
                     }
+                }
+                break;
+            case Kind::kKeyword: {
+                const std::array<const RE::BGSKeywordForm*, 2> forms{base, a_actor->GetRace()};
+
+                for (const auto* const form : forms) {
+                    if (!form) continue;
+
+                    for (const auto* const keyword : form->GetKeywords()) {
+                        if (keyword) {
+                            values.emplace_back("", EditorID(keyword));
+                        }
+                    }
+                }
+                break;
+            }
+            case Kind::kVoiceType:
+                if (base->voiceType) {
+                    values.emplace_back("", EditorID(base->voiceType));
                 }
                 break;
             case Kind::kRace:

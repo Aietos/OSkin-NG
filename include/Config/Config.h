@@ -10,6 +10,10 @@ namespace Parser {
 
     inline constexpr auto RandomBlacklistKey{"blacklistedSkinsFromRandomDistribution"};
 
+    inline constexpr auto OwnTexturesKey{"ownTexturesGetSkins"};
+
+    inline constexpr auto ExcludedNpcsKey{"excludedNpcsGetSkins"};
+
     struct Rule {
         std::string name;
         bool wholeSkin{true};
@@ -18,6 +22,8 @@ namespace Parser {
         std::vector<std::string> races;
         std::vector<std::string> classes;
         std::vector<std::string> factions;
+        std::vector<std::string> keywords;
+        std::vector<std::string> voiceTypes;
         std::vector<std::string> plugins;
         std::unordered_set<RE::FormID> npcs;
         bool byNpc{false};
@@ -56,6 +62,8 @@ namespace Parser {
 
         [[nodiscard]] static bool HasBodyColor(const Skin::Mix& a_skin, bool a_female);
 
+        [[nodiscard]] static bool IsPartsOnlyPack(const Skin::Mix& a_skin, bool a_female);
+
         [[nodiscard]] std::vector<const Skin::Mix*> GetAllSkins() const;
 
         [[nodiscard]] std::vector<const Skin::Mix*> GetMenuSkins(bool a_female, bool a_ube) const;
@@ -78,6 +86,10 @@ namespace Parser {
 
         [[nodiscard]] bool DoesPlayerFollowRules() const { return playerFollowsRules; }
 
+        [[nodiscard]] bool DoOwnTexturesGetSkins() const { return ownTexturesGetSkins; }
+
+        [[nodiscard]] bool DoExcludedNpcsGetSkins() const { return excludedNpcsGetSkins; }
+
         rapidjson::Document document;
 
         std::vector<IncludeFileInfo> includeFiles;
@@ -93,6 +105,8 @@ namespace Parser {
         bool distributionDisabledForFemale{};
         bool distributionDisabledForMale{};
         bool playerFollowsRules{false};
+        bool ownTexturesGetSkins{false};
+        bool excludedNpcsGetSkins{false};
         bool usesPresets{false};
 
         std::unordered_map<std::string, Skin::Mix> skins;

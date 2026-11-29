@@ -363,7 +363,10 @@ namespace Preview {
         if (!copyShown_) {
             EquipBack();
 
+            // Cleared first, or the skin still shown, such as the mix being made, would be put back on
             if (!a_keepSkin) {
+                requestedSkin_.clear();
+                shownSkin_.clear();
                 RestoreSkin();
             }
 
@@ -1129,10 +1132,15 @@ namespace Preview {
 
         auto* const equipManager{RE::ActorEquipManager::GetSingleton()};
         for (const auto& item : unequipped_) {
-            if (!equipManager->UnequipObject(actor, item.object, const_cast<RE::ExtraDataList*>(item.extraList),
-                                             item.count, item.slot, false, true, false, true)) {
-                logger::warn("Preview: {} ({:08X}) couldn't be taken off {}", item.object->GetName(),
-                             item.object->GetFormID(), actor->GetDisplayFullName());
+            equipManager->UnequipObject(actor, item.object, const_cast<RE::ExtraDataList*>(item.extraList), item.count,
+                                        item.slot, false, true, false, true);
+        }
+
+        // UnequipObject returns false for some items it does take off (an NPC's outfit), so what's still worn is read
+        for (const auto* const entry : stl::GetWornEntries(actor)) {
+            if (std::ranges::any_of(unequipped_, [=](const auto& a_item) { return a_item.object == entry->object; })) {
+                logger::warn("Preview: {} ({:08X}) couldn't be taken off {}", entry->object->GetName(),
+                             entry->object->GetFormID(), actor->GetDisplayFullName());
             }
         }
 

@@ -96,6 +96,8 @@ namespace {
         std::vector<Item> races;
         std::vector<Item> classes;
         std::vector<Item> factions;
+        std::vector<Item> keywords;
+        std::vector<Item> voiceTypes;
         std::vector<Item> plugins;
         std::vector<Item> npcs;
         int weightMin{0};
@@ -111,8 +113,10 @@ namespace {
     RuleForm g_rule;
 
     constexpr std::array<const char*, Skin::kFieldTotal> kFieldLabels{
-        "oskin_mix_diffuse", "oskin_mix_normal",      "oskin_mix_subsurface", "oskin_mix_specular",
-        "oskin_mix_head",    "oskin_mix_head_normal", "oskin_mix_teeth"};
+        "oskin_mix_diffuse",      "oskin_mix_normal", "oskin_mix_subsurface",
+        "oskin_mix_specular",     "oskin_mix_head",   "oskin_mix_head_normal",
+        "oskin_mix_teeth",        "oskin_mix_ears",   "oskin_mix_female_genitals",
+        "oskin_mix_male_genitals"};
 
     void EditRule(const Row& a_row);
 
@@ -272,6 +276,8 @@ namespace {
         for (const auto& [key, names] : {std::pair{"oskin_rule_races", &rule.races},
                                          {"oskin_rule_classes", &rule.classes},
                                          {"oskin_rule_factions", &rule.factions},
+                                         {"oskin_rule_keywords", &rule.keywords},
+                                         {"oskin_rule_voice_types", &rule.voiceTypes},
                                          {"oskin_rule_plugins", &rule.plugins},
                                          {"oskin_rule_presets", &rule.presets}}) {
             if (!names->empty()) {
@@ -307,33 +313,6 @@ namespace {
 
         return g_state.female;
     }
-
-    std::string JsonKeys(const Category& a_category) {
-        return a_category.maleKey ? std::format("{}, {}", a_category.femaleKey, a_category.maleKey)
-                                  : std::string{a_category.femaleKey};
-    }
-
-    Kind TargetKind(const Target a_target) {
-        switch (a_target) {
-            case Target::kNpcRecord:
-                return Kind::kNpcRecord;
-            case Target::kFaction:
-                return Kind::kFaction;
-            case Target::kPlugin:
-                return Kind::kPlugin;
-            case Target::kRace:
-                return Kind::kRace;
-            case Target::kClass:
-                return Kind::kClass;
-            case Target::kSkin:
-            case Target::kRule:
-                return Kind::kSkin;
-        }
-
-        return Kind::kSkin;
-    }
-
-    Kind SkinKind(const bool a_female) { return a_female ? Kind::kSkinFemale : Kind::kSkinMale; }
 
     std::vector<std::string> SkinNames(const rapidjson::Value& a_value) {
         std::vector<std::string> names;
@@ -616,6 +595,9 @@ namespace {
         g_filtered = {a_kind, g_search, a_female, UI::Lookups::Generation(), {}};
 
         for (const auto& item : UI::Lookups::Get(a_kind)) {
+            // A heading only shows over both sexes, and a search leaves the headings out
+            if (item.heading && (a_female || !query.empty())) continue;
+
             if (IsOfSex(item, a_female) && (query.empty() || item.search.find(query) != std::wstring::npos)) {
                 g_filtered.items.push_back(&item);
             }
@@ -643,6 +625,11 @@ namespace {
         const auto flags{a_keepOpen ? ImGuiMCP::ImGuiSelectableFlags_DontClosePopups : 0};
 
         const auto pickerItem = [&](const Item& a_item) {
+            if (a_item.heading) {
+                TextColored(kDimText, a_item.label);
+                return;
+            }
+
             const bool ticked{a_ticked(a_item)};
 
             if (ticked) {
@@ -678,6 +665,9 @@ namespace {
 
         if (ImGuiMCP::BeginChild("##OSkinPickerPicked", ImGuiMCP::ImVec2{0.0f, lineHeight * kPickedLines},
                                  ImGuiMCP::ImGuiChildFlags_None, ImGuiMCP::ImGuiWindowFlags_NavFlattened)) {
+            // A window inside a popup only takes the popup's scale, not the menu's
+            UI::Widgets::SetTextScale();
+
             if (a_picked.empty()) {
                 TextColored(kDimText, Translate("oskin_editor_nothing_picked"));
             }
@@ -717,6 +707,8 @@ namespace {
 
                 if (ImGuiMCP::BeginChild("##OSkinPickerFromNpc", ImGuiMCP::ImVec2{0.0f, height},
                                          ImGuiMCP::ImGuiChildFlags_None, ImGuiMCP::ImGuiWindowFlags_NavFlattened)) {
+                    UI::Widgets::SetTextScale();
+
                     for (std::size_t i{0}; i < fromActor.size(); ++i) {
                         ImGuiMCP::PushID(static_cast<int>(100000 + i));
                         pickerItem(*fromActor[i]);
@@ -752,6 +744,8 @@ namespace {
 
         if (ImGuiMCP::BeginChild("##OSkinPickerItems", ImGuiMCP::ImVec2{0.0f, listHeight},
                                  ImGuiMCP::ImGuiChildFlags_None, ImGuiMCP::ImGuiWindowFlags_NavFlattened)) {
+            UI::Widgets::SetTextScale();
+
             if (appearing || searchChanged) {
                 ImGuiMCP::SetScrollY(0.0f);
             }
@@ -2328,6 +2322,8 @@ namespace {
         g_rule.races = ToItems(Kind::kRace, rule.races);
         g_rule.classes = ToItems(Kind::kClass, rule.classes);
         g_rule.factions = ToItems(Kind::kFaction, rule.factions);
+        g_rule.keywords = ToItems(Kind::kKeyword, rule.keywords);
+        g_rule.voiceTypes = ToItems(Kind::kVoiceType, rule.voiceTypes);
         g_rule.plugins = ToItems(Kind::kPlugin, rule.plugins);
         g_rule.vampire = !rule.vampire ? 0 : *rule.vampire ? 1 : 2;
         g_rule.presets = rule.presets;
@@ -2434,6 +2430,8 @@ namespace {
         for (const auto& [key, items] : {std::pair{"race", &g_rule.races},
                                          {"class", &g_rule.classes},
                                          {"faction", &g_rule.factions},
+                                         {"keyword", &g_rule.keywords},
+                                         {"voiceType", &g_rule.voiceTypes},
                                          {"plugin", &g_rule.plugins}}) {
             if (!items->empty()) {
                 value.AddMember(rapidjson::StringRef(key), values(*items), allocator);
@@ -2558,6 +2556,10 @@ namespace {
                 return "oskin_rule_miss_class";
             case Miss::kFaction:
                 return "oskin_rule_miss_faction";
+            case Miss::kKeyword:
+                return "oskin_rule_miss_keyword";
+            case Miss::kVoiceType:
+                return "oskin_rule_miss_voice_type";
             case Miss::kPlugin:
                 return "oskin_rule_miss_plugin";
             case Miss::kNpc:
@@ -2570,6 +2572,8 @@ namespace {
                 return "oskin_rule_miss_preset";
             case Miss::kNoSkin:
                 return "oskin_rule_miss_no_skin";
+            case Miss::kNotNamed:
+                return "oskin_rule_miss_not_named";
             case Miss::kNone:
                 break;
         }
@@ -2666,14 +2670,15 @@ namespace {
     void RenderRuleForm(RE::Actor* a_actor) {
         const bool obody{API::OBody::IsAvailable()};
         const auto clearLabel{Translate("oskin_editor_clear")};
-        const std::array labels{Translate("oskin_rule_name"),    Translate("oskin_rule_on_label"),
-                                Translate("oskin_rule_sets"),    Translate("oskin_rule_sex"),
-                                Translate("oskin_rule_race"),    Translate("oskin_rule_class"),
-                                Translate("oskin_rule_faction"), Translate("oskin_rule_plugin"),
-                                Translate("oskin_rule_npc"),     Translate("oskin_rule_weight_label"),
-                                Translate("oskin_rule_vampire"), Translate("oskin_rule_presets_label"),
-                                Translate("oskin_rule_gives"),   Translate("oskin_editor_skins"),
-                                Translate("oskin_rule_except")};
+        const std::array labels{Translate("oskin_rule_name"),      Translate("oskin_rule_on_label"),
+                                Translate("oskin_rule_sets"),      Translate("oskin_rule_sex"),
+                                Translate("oskin_rule_race"),      Translate("oskin_rule_class"),
+                                Translate("oskin_rule_faction"),   Translate("oskin_rule_plugin"),
+                                Translate("oskin_rule_npc"),       Translate("oskin_rule_weight_label"),
+                                Translate("oskin_rule_vampire"),   Translate("oskin_rule_presets_label"),
+                                Translate("oskin_rule_gives"),     Translate("oskin_editor_skins"),
+                                Translate("oskin_rule_except"),    Translate("oskin_rule_keyword"),
+                                Translate("oskin_rule_voice_type")};
         float labelWidth{ImGuiMCP::CalcTextSize(clearLabel.c_str()).x + ImGuiMCP::GetStyle()->FramePadding.x * 2.0f};
 
         for (const auto& label : labels) {
@@ -2705,9 +2710,9 @@ namespace {
         };
 
         const auto pickItems = [&](const std::string& a_label, const char* a_id, const Kind a_kind,
-                                   std::vector<Item>& a_items) {
+                                   std::vector<Item>& a_items, const std::optional<bool> a_female = std::nullopt) {
             label(a_label);
-            PickTargets(a_id, a_kind, a_items, a_actor, std::nullopt);
+            PickTargets(a_id, a_kind, a_items, a_actor, a_female);
 
             std::vector<std::string> names;
 
@@ -2780,10 +2785,15 @@ namespace {
 
             ImGuiMCP::SetCursorPosX(labelWidth);
 
+            bool first{true};
+
             for (std::size_t field = 0; field < Skin::kFieldTotal; ++field) {
+                // A part the rule already sets stays, so it can be cleared
+                if (!g_rule.parts[field] && !Skin::HasPacksFor(static_cast<Skin::Field>(field))) continue;
+
                 const auto id{std::format("{}##OSkinRulePart{}", Translate(kFieldLabels[field]), field)};
 
-                if (field > 0) {
+                if (!std::exchange(first, false)) {
                     ImGuiMCP::SameLine(0.0f, ImGuiMCP::GetStyle()->ItemSpacing.x * 3.0f);
 
                     if (ImGuiMCP::GetCursorPosX() + UI::Widgets::CheckboxWidth(id.c_str()) > right) {
@@ -2802,6 +2812,9 @@ namespace {
         pickItems(labels[4], "##OSkinRuleRaces", Kind::kRace, g_rule.races);
         pickItems(labels[5], "##OSkinRuleClasses", Kind::kClass, g_rule.classes);
         pickItems(labels[6], "##OSkinRuleFactions", Kind::kFaction, g_rule.factions);
+        pickItems(labels[15], "##OSkinRuleKeywords", Kind::kKeyword, g_rule.keywords);
+        pickItems(labels[16], "##OSkinRuleVoiceTypes", Kind::kVoiceType, g_rule.voiceTypes,
+                  g_rule.sex == 0 ? std::nullopt : std::optional{g_rule.sex == 1});
         pickItems(labels[7], "##OSkinRulePlugins", Kind::kPlugin, g_rule.plugins);
         pickItems(labels[8], "##OSkinRuleNpcs", Kind::kNpcRecord, g_rule.npcs);
 

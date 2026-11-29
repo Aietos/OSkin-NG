@@ -1,6 +1,7 @@
 #include "Skin/Archives.h"
 
 #include "STL.h"
+#include "Skin/Packs.h"
 
 namespace {
     constexpr std::string_view dataFolder{"Data\\"};
@@ -36,22 +37,10 @@ namespace {
         std::uint32_t files{0};
     };
 
-    std::string Normalize(std::string_view a_path) {
-        std::string path;
-        path.reserve(a_path.size());
+    using Skin::Packs::Normalize;
 
-        for (const char c : a_path) {
-            if (c == '\0') break;
-
-            const char normalized{c == '/' ? '\\' : stl::to_lower(c)};
-
-            if (normalized == '\\' && (path.empty() || path.back() == '\\')) continue;
-
-            path.push_back(normalized);
-        }
-
-        return path;
-    }
+    // Folder names are stored with their null, counted in their length
+    std::string_view UntilNull(const std::string_view a_text) { return a_text.substr(0, a_text.find('\0')); }
 
     std::string_view Trim(std::string_view a_text) {
         constexpr std::string_view spaces{" \t\r\n"};
@@ -72,7 +61,8 @@ namespace {
 
             if (name.empty()) return;
 
-            if (std::ranges::any_of(archives, [=](const std::string& a_archive) { return stl::cmp(a_archive, name); })) {
+            if (std::ranges::any_of(archives,
+                                    [=](const std::string& a_archive) { return stl::cmp(a_archive, name); })) {
                 return;
             }
 
@@ -146,8 +136,8 @@ namespace {
         }
 
         if (header.version != versionLE && header.version != versionSE) {
-            logger::warn("The archive {} is version {}, only {} and {} can be read", a_name, header.version,
-                         versionLE, versionSE);
+            logger::warn("The archive {} is version {}, only {} and {} can be read", a_name, header.version, versionLE,
+                         versionSE);
             return 0;
         }
 
@@ -157,41 +147,49 @@ namespace {
         }
 
         const std::size_t recordSize{header.version == versionSE ? folderRecordSE : folderRecordLE};
-        std::vector<char> records(recordSize * header.folderCount);
+        const std::size_t recordsSize{recordSize * header.folderCount};
 
-        file.seekg(header.folderOffset);
+        const std::size_t sectionSize{recordsSize + header.folderCount + header.folderNamesLength +
+                                      std::size_t{header.fileCount} * fileRecordSize};
+        std::error_code error;
+        const auto fileSize{fs::file_size(a_path, error)};
 
-        if (!file.read(records.data(), static_cast<std::streamsize>(records.size()))) {
-            logger::warn("The archive {} ends before its folder list", a_name);
+        // A damaged header could ask for gigabytes
+        if (error || std::size_t{header.folderOffset} + sectionSize + header.fileNamesLength > fileSize) {
+            logger::warn("The archive {} is shorter than its header says", a_name);
             return 0;
         }
 
-        // Each folder's name and file records follow the folder list, in the same order
+        // The folder list, then each folder's name (a length byte, the name) and file records, in one read since a
+        // seek drops the stream's buffer
+        std::vector<char> section(sectionSize);
+
+        file.seekg(header.folderOffset);
+
+        if (!file.read(section.data(), static_cast<std::streamsize>(section.size()))) {
+            logger::warn("The archive {} ends before its folder list and names", a_name);
+            return 0;
+        }
+
         std::vector<Folder> folders(header.folderCount);
+        std::size_t at{recordsSize};
         bool anyPack{false};
 
         for (std::size_t i = 0; i < folders.size(); ++i) {
-            std::memcpy(&folders[i].files, records.data() + i * recordSize + folderFileCountOffset,
+            std::memcpy(&folders[i].files, section.data() + i * recordSize + folderFileCountOffset,
                         sizeof(std::uint32_t));
 
-            std::uint8_t length{0};
+            const std::size_t length{at < section.size() ? static_cast<std::uint8_t>(section[at]) : std::uint8_t{0}};
+            const std::size_t end{at + 1 + length + fileRecordSize * folders[i].files};
 
-            if (!Read(file, length)) {
+            if (at >= section.size() || end > section.size()) {
                 logger::warn("The archive {} ends inside its folder names", a_name);
                 return 0;
             }
 
-            std::string name(length, '\0');
-
-            if (!file.read(name.data(), length)) {
-                logger::warn("The archive {} ends inside its folder names", a_name);
-                return 0;
-            }
-
-            folders[i].name = Normalize(name);
+            folders[i].name = Normalize(UntilNull({section.data() + at + 1, length}));
             anyPack = anyPack || !SplitPackFolder(folders[i].name).first.empty();
-
-            file.seekg(static_cast<std::streamoff>(fileRecordSize) * folders[i].files, std::ios::cur);
+            at = end;
         }
 
         if (!anyPack) return 0;
@@ -239,6 +237,7 @@ namespace {
 
 Skin::Archives::PackFiles Skin::Archives::ListPackFiles() {
     PackFiles packs;
+    std::size_t read{0};
 
     for (const auto& name : MountedArchives()) {
         std::error_code error;
@@ -246,10 +245,14 @@ Skin::Archives::PackFiles Skin::Archives::ListPackFiles() {
 
         if (!fs::is_regular_file(path, error)) continue;
 
+        ++read;
+
         if (const auto found{ReadArchive(path, name, packs)}; found > 0) {
             logger::info("The archive {} has {} skin pack textures", name, found);
         }
     }
+
+    logger::info("Read the file lists of {} archives", read);
 
     return packs;
 }

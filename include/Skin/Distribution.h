@@ -31,6 +31,8 @@ namespace Skin::Distribution {
 
     void ApplyToLoadedActors(std::string_view a_source);
 
+    void ForgetPaths(RE::Actor* a_actor);
+
     enum class RuleMiss {
         kNone,
         kRuleOff,
@@ -40,12 +42,15 @@ namespace Skin::Distribution {
         kRace,
         kClass,
         kFaction,
+        kKeyword,
+        kVoiceType,
         kPlugin,
         kNpc,
         kWeight,
         kVampire,
         kPreset,
-        kNoSkin  // none of its skins fits their sex and body
+        kNoSkin,  // none of its skins fits their sex and body
+        kNotNamed
     };
 
     RuleMiss CheckRule(const Parser::Rule& a_rule, RE::Actor* a_actor);
@@ -71,6 +76,8 @@ namespace Skin::Distribution {
         bool random{false};
     };
 
+    enum class Exclusion { kNone, kOwnTextures, kCotrHead, kCotrFace, kRsvIgnore };
+
     struct Resolved {
         Mix mix;
         bool any{false};
@@ -79,6 +86,10 @@ namespace Skin::Distribution {
         std::array<FieldSource, kFieldTotal> fields;
         std::vector<RuleUse> rules;
         bool byHand{false};
+        Exclusion exclusion{Exclusion::kNone};
+        std::string exclusionDetail;
+        PathRules paths;
+        bool teethIgnored{false};
     };
 
     Resolved Resolve(RE::Actor* a_actor, const std::optional<std::string>& a_skin);

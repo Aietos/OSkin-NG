@@ -11,9 +11,9 @@ namespace Parser {
 
     std::optional<std::string> LoadConfig(rapidjson::Document& a_config, std::vector<IncludeFileInfo>& a_includeFiles);
 
-    std::optional<std::string> SetMasterConfigValue(const char* a_key, bool a_value);
-    std::optional<std::string> SetMasterConfigValue(const char* a_key, std::string_view a_value);
-    std::optional<std::string> SetMasterConfigNumber(const char* a_key, std::int64_t a_value);
+    std::optional<std::string> SaveSettingBool(const char* a_key, bool a_value);
+    std::optional<std::string> SaveSettingText(const char* a_key, std::string_view a_value);
+    std::optional<std::string> SaveSettingNumber(const char* a_key, std::int64_t a_value);
 
     std::optional<std::string> SaveNpcRule(std::string_view a_name, std::string_view a_plugin,
                                            std::string_view a_formID, std::string_view a_skin);
@@ -29,6 +29,9 @@ namespace Parser {
         std::string head;
         std::string headNormal;
         std::string teeth;
+        std::string ears;
+        std::string femaleGenitals;
+        std::string maleGenitals;
     };
 
     std::optional<std::string> SaveMix(std::string_view a_name, const MixParts& a_parts);

@@ -1,6 +1,7 @@
 #include "Skin/Apply.h"
 
 #include "STL.h"
+#include "Skin/Body.h"
 #include "Skin/Loader.h"
 
 namespace {
@@ -445,6 +446,9 @@ Skin::SkinPaths Skin::ScanSkinPaths(RE::Actor* a_actor, RE::NiAVObject* a_root) 
 
     if (!a_actor || !a_root) return paths;
 
+    const auto* const face{GetFaceHeadPart(a_actor)};
+    const std::string_view faceName{face ? face->formEditorID.c_str() : ""};
+
     RE::BSVisit::TraverseScenegraphGeometries(a_root, [&](RE::BSGeometry* a_geometry) {
         const auto [property, material]{LightingMaterial(a_geometry)};
 
@@ -452,6 +456,11 @@ Skin::SkinPaths Skin::ScanSkinPaths(RE::Actor* a_actor, RE::NiAVObject* a_root) 
         const std::string_view name{a_geometry->name.c_str()};
 
         if (!material || !IsSkinMaterial(material) || stl::contains(name, "mouth") || IsOverlay(name)) {
+            return RE::BSVisit::BSVisitControl::kContinue;
+        }
+
+        if (material->GetFeature() == RE::BSShaderMaterial::Feature::kFaceGen && !faceName.empty() &&
+            !stl::cmp(name, faceName)) {
             return RE::BSVisit::BSVisitControl::kContinue;
         }
 

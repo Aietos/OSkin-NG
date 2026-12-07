@@ -30,6 +30,8 @@ namespace Parser {
         std::optional<std::pair<float, float>> weight;
         std::optional<bool> vampire;
         std::vector<std::string> presets;
+        // In percent, 0 to 100
+        std::optional<float> chance;
         std::vector<std::string> skins;
         bool allSkins{false};
         std::vector<std::string> exceptSkins;

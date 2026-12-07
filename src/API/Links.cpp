@@ -1,5 +1,6 @@
 #include "API/Links.h"
 
+#include "API/Functions.h"
 #include "Config/Config.h"
 #include "Preview/Preview.h"
 #include "SKEE.h"
@@ -69,9 +70,17 @@ namespace {
 
     SKEE::IBodyMorphInterface* g_morphs{nullptr};
 
+    constexpr std::string_view APICaller{"a mod"};
+
+    void VisitAll(const std::vector<std::string>& a_names, ::OSkin::API::INameVisitor& a_visitor) {
+        for (const auto& name : a_names) {
+            a_visitor.Visit(name.c_str());
+        }
+    }
+
     class Interface final : public ::OSkin::API::IInterface {
     public:
-        ::OSkin::API::InterfaceVersion GetVersion() override { return ::OSkin::API::InterfaceVersion::v1; }
+        ::OSkin::API::InterfaceVersion GetVersion() override { return ::OSkin::API::InterfaceVersion::Latest; }
 
         bool OpenMenu(RE::Actor* a_actor, const ::OSkin::API::MenuState* a_state) override {
             // A state from an older copy of the header has fewer fields, it's left out
@@ -83,7 +92,56 @@ namespace {
         RE::Actor* GetPreviewCopyTarget(RE::Actor* a_actor) override {
             return Preview::Session::GetInstance().GetCopyTarget(a_actor);
         }
+
+        void GetSkin(RE::Actor* a_actor, ::OSkin::API::INameVisitor& a_visitor) override {
+            a_visitor.Visit(API::Functions::GetSkin(a_actor).c_str());
+        }
+
+        bool IsSkinPickedByHand(RE::Actor* a_actor) override { return API::Functions::IsSkinPickedByHand(a_actor); }
+
+        void GetPartPack(RE::Actor* a_actor, const ::OSkin::API::Part a_part,
+                         ::OSkin::API::INameVisitor& a_visitor) override {
+            const auto field{static_cast<Skin::Field>(std::to_underlying(a_part))};
+
+            a_visitor.Visit(API::Functions::GetPartPack(a_actor, field).c_str());
+        }
+
+        bool SetSkin(RE::Actor* a_actor, const char* a_skin) override {
+            return API::Functions::SetSkin(a_actor, a_skin ? a_skin : "", APICaller);
+        }
+
+        void FollowRules(RE::Actor* a_actor) override { API::Functions::FollowRules(a_actor); }
+
+        void Reroll(RE::Actor* a_actor) override { API::Functions::Reroll(a_actor); }
+
+        void ReapplySkin(RE::Actor* a_actor) override { API::Functions::ReapplySkin(a_actor); }
+
+        bool IsSkinnable(RE::Actor* a_actor) override { return API::Functions::IsSkinnable(a_actor); }
+
+        void GetSkinNames(::OSkin::API::INameVisitor& a_visitor) override {
+            VisitAll(API::Functions::GetSkinNames(), a_visitor);
+        }
+
+        void GetSkinsFor(RE::Actor* a_actor, ::OSkin::API::INameVisitor& a_visitor) override {
+            VisitAll(API::Functions::GetSkinsFor(a_actor), a_visitor);
+        }
+
+        void GetPackNames(::OSkin::API::INameVisitor& a_visitor) override {
+            VisitAll(API::Functions::GetPackNames(), a_visitor);
+        }
     };
+
+    // GetPartPack casts a Part to a Field, so their numbers must match
+    static_assert(std::to_underlying(::OSkin::API::Part::Diffuse) == Skin::kDiffuse);
+    static_assert(std::to_underlying(::OSkin::API::Part::Normal) == Skin::kNormal);
+    static_assert(std::to_underlying(::OSkin::API::Part::Subsurface) == Skin::kSubsurface);
+    static_assert(std::to_underlying(::OSkin::API::Part::Specular) == Skin::kSpecular);
+    static_assert(std::to_underlying(::OSkin::API::Part::Head) == Skin::kHead);
+    static_assert(std::to_underlying(::OSkin::API::Part::HeadNormal) == Skin::kHeadNormal);
+    static_assert(std::to_underlying(::OSkin::API::Part::Teeth) == Skin::kTeeth);
+    static_assert(std::to_underlying(::OSkin::API::Part::Ears) == Skin::kEars);
+    static_assert(std::to_underlying(::OSkin::API::Part::FemaleGenitals) == Skin::kFemaleGenitals);
+    static_assert(std::to_underlying(::OSkin::API::Part::MaleGenitals) == Skin::kMaleGenitals);
 
     Interface g_interface;
 

@@ -113,6 +113,7 @@ namespace {
         bool player{false};
         bool ube{false};
         bool vampire{false};
+        bool beast{false};
         bool cotrHead{false};
         bool rsvIgnore{false};
         bool teethIgnore{false};
@@ -163,6 +164,8 @@ namespace {
                           (vampireFaction && std::ranges::any_of(base->factions, [](const RE::FACTION_RANK& a_rank) {
                                return a_rank.faction == vampireFaction;
                            }));
+
+        subject.beast = subject.raceForm && subject.raceForm->HasKeywordString("IsBeastRace");
 
         if (const auto* const head{Skin::GetFaceHeadPart(a_actor)}) {
             const char* const model{head->GetModel()};
@@ -348,6 +351,18 @@ namespace {
         return best;
     }
 
+    // Each NPC gets the same answer every time, until they're re-rolled
+    bool PassesChance(const Parser::Rule& a_rule, const Subject& a_subject) {
+        constexpr std::uint64_t steps{1000000};
+
+        auto hash{HashBytes(0xcbf29ce484222325, &a_subject.key, sizeof(a_subject.key))};
+        hash = HashBytes(hash, &a_subject.seed, sizeof(a_subject.seed));
+        hash = HashText(hash, "chance");
+        hash = HashText(hash, a_rule.name);
+
+        return static_cast<double>(Mix64(hash) % steps) < *a_rule.chance / 100.0 * static_cast<double>(steps);
+    }
+
     Skin::Distribution::RuleMiss Check(const Parser::Rule& a_rule, const Subject& a_subject,
                                        const Parser::Config& a_config) {
         using Miss = Skin::Distribution::RuleMiss;
@@ -413,6 +428,8 @@ namespace {
         if (!a_rule.presets.empty() && (a_subject.preset.empty() || !HasName(a_rule.presets, a_subject.preset))) {
             return Miss::kPreset;
         }
+
+        if (a_rule.chance && !PassesChance(a_rule, a_subject)) return Miss::kChance;
 
         if (!a_rule.gameSkin && !PickRuleSkin(a_rule, a_subject, a_config)) return Miss::kNoSkin;
 
@@ -594,6 +611,29 @@ namespace {
 
     // A seed that isn't 0, which is no re-roll
     std::uint32_t NewSeed() { return stl::random<std::uint32_t>(1, (std::numeric_limits<std::uint32_t>::max)()); }
+
+    // Mods can change skins from any thread and Papyrus from its own, but textures may only change on the main thread
+    void ShowChange(RE::Actor* a_actor, std::string a_when) {
+        const auto show = [](RE::Actor* a_shown, const std::string& a_shownWhen) {
+            Skin::Distribution::ApplyCurrent(a_shown);
+
+            if (!a_shownWhen.empty()) {
+                Skin::Diagnostics::LogActor(a_shown, a_shownWhen);
+            }
+        };
+
+        if (stl::IsMainThread()) {
+            show(a_actor, a_when);
+
+            return;
+        }
+
+        SKSE::GetTaskInterface()->AddTask([show, handle{a_actor->GetHandle()}, when{std::move(a_when)}] {
+            if (const auto actor{handle.get()}) {
+                show(actor.get(), when);
+            }
+        });
+    }
 }  // namespace
 
 void Skin::Distribution::ApplyForActor(RE::Actor* a_actor, RE::NiAVObject* a_root, const std::string_view a_source) {
@@ -735,7 +775,9 @@ Skin::Distribution::Resolved Skin::Distribution::Resolve(RE::Actor* a_actor, con
     resolved.exclusionDetail = std::move(detail);
     resolved.paths = {.ownPaths = resolved.byHand || exclusion != Exclusion::kNone || config->DoOwnTexturesGetSkins(),
                       .cotrHead = subject.cotrHead || !paths.cotrPath.empty(),
-                      .female = subject.female};
+                      .female = subject.female,
+                      .vampire = subject.vampire,
+                      .beast = subject.beast};
 
     if (!resolved.byHand && subject.teethIgnore) {
         resolved.mix.gameParts[kTeeth] = true;
@@ -790,17 +832,35 @@ std::string Skin::Distribution::GetShownSkinName(RE::Actor* a_actor) {
     return shown == g_shownNames.end() ? std::string{} : shown->second;
 }
 
-void Skin::Distribution::SetSkinByHand(RE::Actor* a_actor, const std::string& a_skin) {
+void Skin::Distribution::SetSkinByHand(RE::Actor* a_actor, const std::string& a_skin, const std::string_view a_from) {
     {
         std::lock_guard lock{g_lock};
 
         g_states[a_actor->GetFormID()].handPick = a_skin;
     }
 
-    logger::info("{} gets {} from the menu", a_actor->GetName(),
-                 a_skin.empty() ? std::string{"their default skin"} : "the skin " + a_skin);
-    ApplyCurrent(a_actor);
-    Diagnostics::LogActor(a_actor, "after a skin was picked in the menu");
+    logger::info("{} gets {} from {}", a_actor->GetName(),
+                 a_skin.empty() ? std::string{"their default skin"} : "the skin " + a_skin, a_from);
+    ShowChange(a_actor, std::format("after a skin was picked by {}", a_from));
+}
+
+void Skin::Distribution::FollowRules(RE::Actor* a_actor) {
+    {
+        std::lock_guard lock{g_lock};
+
+        const auto state{g_states.find(a_actor->GetFormID())};
+
+        if (state == g_states.end() || !state->second.handPick) return;
+
+        state->second.handPick.reset();
+
+        if (state->second.seed == 0) {
+            g_states.erase(state);
+        }
+    }
+
+    logger::info("{} follows the rules again", a_actor->GetName());
+    ShowChange(a_actor, "after the skin picked by hand was dropped");
 }
 
 void Skin::Distribution::Reroll(RE::Actor* a_actor) {
@@ -813,8 +873,7 @@ void Skin::Distribution::Reroll(RE::Actor* a_actor) {
     }
 
     logger::info("{} gets new picks from the rules", a_actor->GetName());
-    ApplyCurrent(a_actor);
-    Diagnostics::LogActor(a_actor, "after a re-roll");
+    ShowChange(a_actor, "after a re-roll");
 }
 
 std::size_t Skin::Distribution::RerollAll(const std::vector<RE::Actor*>& a_loaded) {
@@ -846,6 +905,8 @@ void Skin::Distribution::ApplyCurrent(RE::Actor* a_actor) {
         ApplyForActor(a_actor, a_actor->Get3D(true), "Menu (first person)");
     }
 }
+
+void Skin::Distribution::Reapply(RE::Actor* a_actor) { ShowChange(a_actor, {}); }
 
 void Skin::Distribution::ApplyToLoadedActors(const std::string_view a_source) {
     auto* const processLists{RE::ProcessLists::GetSingleton()};

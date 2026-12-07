@@ -106,6 +106,8 @@ namespace Skin {
         bool ownPaths{false};
         bool cotrHead{false};
         bool female{false};
+        bool vampire{false};
+        bool beast{false};
     };
 
     std::uint32_t Apply(RE::Actor* a_actor, RE::NiAVObject* a_root, const Mix* a_mix, const PathRules& a_rules,

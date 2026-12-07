@@ -67,6 +67,9 @@ bool UI::Widgets::Checkbox(const char* a_label, bool* a_value) {
 
     const bool clicked{ImGuiMCP::InvisibleButton(a_label, ImGuiMCP::ImVec2{CheckboxWidth(a_label), height})};
 
+    ImGuiMCP::RenderNavHighlight(ImGuiMCP::ImRect{ImGuiMCP::GetItemRectMin(), ImGuiMCP::GetItemRectMax()},
+                                 ImGuiMCP::GetItemID(), ImGuiMCP::ImGuiNavHighlightFlags_None);
+
     if (clicked) {
         *a_value = !*a_value;
     }
@@ -106,6 +109,9 @@ bool UI::Widgets::RadioButton(const char* a_label, const bool a_active) {
     const auto pos{ImGuiMCP::GetCursorScreenPos()};
 
     const bool clicked{ImGuiMCP::InvisibleButton(a_label, ImGuiMCP::ImVec2{CheckboxWidth(a_label), height})};
+
+    ImGuiMCP::RenderNavHighlight(ImGuiMCP::ImRect{ImGuiMCP::GetItemRectMin(), ImGuiMCP::GetItemRectMax()},
+                                 ImGuiMCP::GetItemID(), ImGuiMCP::ImGuiNavHighlightFlags_None);
 
     const auto fill{ImGuiMCP::IsItemActive()    ? ImGuiMCP::ImGuiCol_FrameBgActive
                     : ImGuiMCP::IsItemHovered() ? ImGuiMCP::ImGuiCol_FrameBgHovered

@@ -104,6 +104,7 @@ namespace {
         int weightMax{100};
         int vampire{0};
         std::vector<std::string> presets;
+        float chance{100.0f};
         bool gameSkin{false};
         std::vector<std::string> skins;
         bool allSkins{false};
@@ -296,6 +297,10 @@ namespace {
 
         if (rule.vampire) {
             parts.push_back(Translate(*rule.vampire ? "oskin_rule_vampires_only" : "oskin_rule_no_vampires"));
+        }
+
+        if (rule.chance) {
+            parts.push_back(Translate("oskin_rule_chance", std::format("{:g}", *rule.chance)));
         }
 
         std::string text;
@@ -2327,6 +2332,7 @@ namespace {
         g_rule.plugins = ToItems(Kind::kPlugin, rule.plugins);
         g_rule.vampire = !rule.vampire ? 0 : *rule.vampire ? 1 : 2;
         g_rule.presets = rule.presets;
+        g_rule.chance = rule.chance.value_or(100.0f);
         g_rule.gameSkin = rule.gameSkin;
         g_rule.skins = rule.skins;
         g_rule.allSkins = rule.allSkins;
@@ -2471,6 +2477,14 @@ namespace {
             value.AddMember("obodyPreset", texts(g_rule.presets), allocator);
         }
 
+        if (g_rule.chance < 100.0f) {
+            if (const auto whole{std::round(g_rule.chance)}; whole == g_rule.chance) {
+                value.AddMember("chance", static_cast<int>(whole), allocator);
+            } else {
+                value.AddMember("chance", g_rule.chance, allocator);
+            }
+        }
+
         if (g_rule.gameSkin) {
             value.AddMember("gameSkin", true, allocator);
 
@@ -2570,6 +2584,8 @@ namespace {
                 return "oskin_rule_miss_vampire";
             case Miss::kPreset:
                 return "oskin_rule_miss_preset";
+            case Miss::kChance:
+                return "oskin_rule_miss_chance";
             case Miss::kNoSkin:
                 return "oskin_rule_miss_no_skin";
             case Miss::kNotNamed:
@@ -2670,15 +2686,15 @@ namespace {
     void RenderRuleForm(RE::Actor* a_actor) {
         const bool obody{API::OBody::IsAvailable()};
         const auto clearLabel{Translate("oskin_editor_clear")};
-        const std::array labels{Translate("oskin_rule_name"),      Translate("oskin_rule_on_label"),
-                                Translate("oskin_rule_sets"),      Translate("oskin_rule_sex"),
-                                Translate("oskin_rule_race"),      Translate("oskin_rule_class"),
-                                Translate("oskin_rule_faction"),   Translate("oskin_rule_plugin"),
-                                Translate("oskin_rule_npc"),       Translate("oskin_rule_weight_label"),
-                                Translate("oskin_rule_vampire"),   Translate("oskin_rule_presets_label"),
-                                Translate("oskin_rule_gives"),     Translate("oskin_editor_skins"),
-                                Translate("oskin_rule_except"),    Translate("oskin_rule_keyword"),
-                                Translate("oskin_rule_voice_type")};
+        const std::array labels{Translate("oskin_rule_name"),       Translate("oskin_rule_on_label"),
+                                Translate("oskin_rule_sets"),       Translate("oskin_rule_sex"),
+                                Translate("oskin_rule_race"),       Translate("oskin_rule_class"),
+                                Translate("oskin_rule_faction"),    Translate("oskin_rule_plugin"),
+                                Translate("oskin_rule_npc"),        Translate("oskin_rule_weight_label"),
+                                Translate("oskin_rule_vampire"),    Translate("oskin_rule_presets_label"),
+                                Translate("oskin_rule_gives"),      Translate("oskin_editor_skins"),
+                                Translate("oskin_rule_except"),     Translate("oskin_rule_keyword"),
+                                Translate("oskin_rule_voice_type"), Translate("oskin_rule_chance_label")};
         float labelWidth{ImGuiMCP::CalcTextSize(clearLabel.c_str()).x + ImGuiMCP::GetStyle()->FramePadding.x * 2.0f};
 
         for (const auto& label : labels) {
@@ -2841,6 +2857,11 @@ namespace {
                 ApplyPickedChange(g_rule.presets, *change);
             }
         }
+
+        label(labels[17]);
+        ImGuiMCP::SetNextItemWidth(-FLT_MIN);
+        ImGuiMCP::DragFloat("##OSkinRuleChance", &g_rule.chance, 0.5f, 0.0f, 100.0f, "%.0f%%",
+                            ImGuiMCP::ImGuiSliderFlags_AlwaysClamp);
 
         label(labels[12]);
 

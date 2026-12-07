@@ -13,17 +13,32 @@ OSkin is a mod for The Elder Scrolls V: Skyrim Special Edition which distributes
 ### Requirements
 - [xmake](https://xmake.io/) 3.0 or newer
 - [Visual Studio 2022](https://visualstudio.microsoft.com/) with the "Desktop development with C++" workload, for the MSVC compiler
-
-OSkin currently has no Papyrus scripts, so unlike OBody it doesn't need Pyro or the Creation Kit.
+- [Pyro](https://github.com/fireundubh/pyro/releases) (download a release and unzip it anywhere you want on your computer)
+- [Skyrim SE Creation Kit](https://store.steampowered.com/app/1946180/Skyrim_Special_Edition_Creation_Kit/) so you have the Papyrus Compiler
 
 ### Setup
 - Clone this repository
 - Open the terminal, switch into the repository's folder and fetch submodules: `git submodule update --init --recursive`
+- In the `pyro.config.json` file of this repository, set the `pyro_path` to where `pyro.exe` that you downloaded above resides. `game_path` is optional, you should only need to set it if Pyro has trouble finding the game folder. Don't commit changes to this file. Example of how `pyro.config.json` may look like:
+```json
+{
+  "pyro_path": "C:\\Skyrim Projects\\pyro-master-1656807840\\pyro.exe",
+  "game_path": ""
+}
+```
+- Generate a Github personal access token with `public_repo` access scope and create a `.secrets` file in the same folder where `pyro.exe` resides. This is needed for Pyro to fetch the game's Papyrus sources from a Github repository. For more information, see [Pyro Remotes](https://wiki.fireundubh.com/pyro/remotes). The `.secrets` file should look something like this:
+```ini
+[github.com]
+access_token = your_access_token
+```
 - Run the xmake commands below from PowerShell or the Windows command prompt. From Git Bash, xmake picks the MinGW toolchain and the build fails. If that happened, delete the `.xmake` folder and run `xmake f -p windows -a x64 -m releasedbg -y`
 
 From here you have several options depending on what you're looking to do:
+- `xmake papyrus` - compiles only the Papyrus scripts
 - `xmake build` - builds only the DLL and PDB files
-- `xmake dist` - builds the entire project (compile DLL + make .zip package to install with mod manager)
+- `xmake dist --skip-dll` - compile only the Papyrus scripts and make `.zip` package to install with mod manager. It will reuse an already existing DLL file if there is any
+- `xmake dist --skip-papyrus` - compile only the DLL, skipping Papyrus scripts compilation, and make `.zip` package to install with mod manager. It will reuse the already existing compiled `.pex` scripts for the `.zip` package
+- `xmake dist` - builds the entire project (compile Papyrus scripts + compile DLL + make .zip package to install with mod manager)
 - `xmake schema` - writes `OSkin_skinDistributionConfig_schema.json` and the default `OSkin_skinDistributionConfig.json` from `Data/SKSE/Plugins/lua/OSkinConfigModel.lua`. Run it after changing the config model, and commit the two generated files with it
 
 The `.zip` package created by `xmake dist` commands will be created in `contrib\Artifact`.
@@ -32,13 +47,13 @@ For most cases or if you are unsure, `xmake dist` is what you should be using, s
 
 ## Versioning and Git builds
 
-OSkin uses semantic versioning. When making a PR, upgrade the version in `xmake.lua` taking into account whether it should be a patch, minor or major version upgrade.
+OSkin uses semantic versioning. When making a PR, upgrade the version in `xmake.lua` and `oskin.ppj` taking into account whether it should be a patch, minor or major version upgrade.
 
 Failing to upgrade version means that the Git CI build automatic release will fail, because there was already a version built with the current version number.
 
 ## AI Usage Policy
 
-OSkin is an open source project and a community effort. You are free to do whatever you want with this mod as long as you follow the terms of its license (GPL-3), and contributions are very welcome!
+OSkin is an open source project and a community effort. You are free to do whatever you want with this mod as long as you follow the terms of its license (GPL-3), and contributions are very welcome! The plugin API header, `include/API/OSkinAPI.h`, is under the MIT License instead, so any mod can include it regardless of their own license choice.
 
 However, you should keep in mind that this project follows certain policies regarding the usage of AI when you make a PR and commits to this project.
 

@@ -15,8 +15,16 @@ namespace {
     constexpr std::size_t folderFileCountOffset{8};
     constexpr std::size_t fileRecordSize{16};
 
+    constexpr std::size_t fileSizeOffset{8};
+    constexpr std::size_t fileOffsetOffset{12};
+    // The size's bit 30 says the file's compression is the other way round than the archive's
+    constexpr std::uint32_t fileSizeMask{0x3FFFFFFF};
+
     constexpr std::uint32_t folderNamesFlag{0x1};
     constexpr std::uint32_t fileNamesFlag{0x2};
+
+    // The archive that gives a path is the last one mounted with it
+    std::unordered_map<std::string, Skin::Archives::Location> g_locations;
 
     struct Header {
         char tag[4];
@@ -35,6 +43,7 @@ namespace {
     struct Folder {
         std::string name;
         std::uint32_t files{0};
+        std::size_t records{0};
     };
 
     using Skin::Packs::Normalize;
@@ -188,6 +197,7 @@ namespace {
             }
 
             folders[i].name = Normalize(UntilNull({section.data() + at + 1, length}));
+            folders[i].records = at + 1 + length;
             anyPack = anyPack || !SplitPackFolder(folders[i].name).first.empty();
             at = end;
         }
@@ -226,6 +236,14 @@ namespace {
 
                 if (!relative.ends_with(".dds")) continue;
 
+                Skin::Archives::Location location{.archive = a_path};
+                const auto* const record{section.data() + folder.records + i * fileRecordSize};
+
+                std::memcpy(&location.size, record + fileSizeOffset, sizeof(location.size));
+                std::memcpy(&location.offset, record + fileOffsetOffset, sizeof(location.offset));
+                location.size &= fileSizeMask;
+
+                g_locations.insert_or_assign(std::format("{}{}\\{}", packsPrefix, pack, relative), std::move(location));
                 a_packs[std::string{pack}].push_back(std::move(relative));
                 ++found;
             }
@@ -238,6 +256,8 @@ namespace {
 Skin::Archives::PackFiles Skin::Archives::ListPackFiles() {
     PackFiles packs;
     std::size_t read{0};
+
+    g_locations.clear();
 
     for (const auto& name : MountedArchives()) {
         std::error_code error;
@@ -255,4 +275,12 @@ Skin::Archives::PackFiles Skin::Archives::ListPackFiles() {
     logger::info("Read the file lists of {} archives", read);
 
     return packs;
+}
+
+std::optional<Skin::Archives::Location> Skin::Archives::FindPackFile(const std::string_view a_texturePath) {
+    const auto found{g_locations.find(Normalize(a_texturePath))};
+
+    if (found == g_locations.end()) return std::nullopt;
+
+    return found->second;
 }

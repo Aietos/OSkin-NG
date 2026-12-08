@@ -21,13 +21,19 @@ namespace Skin::Distribution {
 
     std::string GetShownSkinName(RE::Actor* a_actor);
 
-    void SetSkinByHand(RE::Actor* a_actor, const std::string& a_skin);
+    // Safe from any thread. Called from another thread, the textures change later on the main thread
+    void SetSkinByHand(RE::Actor* a_actor, const std::string& a_skin, std::string_view a_from = "the menu");
+
+    void FollowRules(RE::Actor* a_actor);
 
     void Reroll(RE::Actor* a_actor);
 
     std::size_t RerollAll(const std::vector<RE::Actor*>& a_loaded);
 
     void ApplyCurrent(RE::Actor* a_actor);
+
+    // Like ApplyCurrent, but safe from any thread
+    void Reapply(RE::Actor* a_actor);
 
     void ApplyToLoadedActors(std::string_view a_source);
 
@@ -49,6 +55,7 @@ namespace Skin::Distribution {
         kWeight,
         kVampire,
         kPreset,
+        kChance,
         kNoSkin,  // none of its skins fits their sex and body
         kNotNamed
     };

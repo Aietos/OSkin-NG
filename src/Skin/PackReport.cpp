@@ -69,10 +69,7 @@ namespace {
         a_side.any = true;
         a_side.standard = true;
 
-        // Head normal maps never fall back to another folder, each race's head is its own mesh
-        const bool headNormal{(a_part == kHead || a_part == kVampireHead) && a_channel == kNormal};
-
-        if (headNormal || Skin::Packs::IsSharedRaceFolder(a_folder)) {
+        if (Skin::Packs::IsSharedRaceFolder(a_folder)) {
             AddRace(cell.races, a_folder);
         } else {
             cell.allRaces = true;
@@ -212,11 +209,7 @@ std::string Skin::PackReport::RaceName(const std::string_view a_folder) {
         {"argonian", "ArgonianRace"},
     }};
 
-    // UBE's head folder is for every UBE head
-    if (a_folder.starts_with("!ube")) return "UBE";
-
-    // The female and male folders hold the Nord head
-    const char* editorID{a_folder == "female" || a_folder == "male" ? "NordRace" : nullptr};
+    const char* editorID{nullptr};
 
     for (const auto& [prefix, id] : races) {
         if (!editorID && a_folder.contains(prefix)) editorID = id;

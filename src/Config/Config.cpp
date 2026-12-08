@@ -195,6 +195,10 @@ Parser::Rule Parser::ParseRule(const std::string_view a_name, const rapidjson::V
         rule.vampire = vampire->GetBool();
     }
 
+    if (const auto* const chance{member("chance")}; chance && chance->IsNumber()) {
+        rule.chance = std::clamp(chance->GetFloat(), 0.0f, 100.0f);
+    }
+
     return rule;
 }
 

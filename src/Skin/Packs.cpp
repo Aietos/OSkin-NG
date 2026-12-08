@@ -18,8 +18,21 @@ std::string Skin::Packs::Normalize(const std::string_view a_path) {
     return path;
 }
 
+std::string_view Skin::Packs::TexturesRelative(const std::string& a_path) {
+    std::string_view key{a_path};
+
+    if (key.starts_with('\\')) key.remove_prefix(1);
+
+    if (key.starts_with("data\\")) key.remove_prefix(5);
+
+    if (key.starts_with("textures\\")) key.remove_prefix(9);
+
+    return key;
+}
+
 namespace {
     using Skin::Packs::Normalize;
+    using Skin::Packs::TexturesRelative;
 
     constexpr std::string_view packsFolder{"Data\\Textures\\OSkin"};
     constexpr std::string_view characterPrefix{"actors\\character\\"};
@@ -206,18 +219,6 @@ namespace {
 }  // namespace
 
 namespace {
-    std::string_view TexturesRelative(const std::string& a_path) {
-        std::string_view key{a_path};
-
-        if (key.starts_with('\\')) key.remove_prefix(1);
-
-        if (key.starts_with("data\\")) key.remove_prefix(5);
-
-        if (key.starts_with("textures\\")) key.remove_prefix(9);
-
-        return key;
-    }
-
     // A JSON in oskin_packs makes packs of folders other mods install, so a skin mod's files can be used where they
     // are. A file with "folder" is one pack named after the file, a file with "packs" holds several by name
     constexpr std::string_view linksFolder{"Data\\SKSE\\Plugins\\OSkin\\oskin_packs"};
@@ -463,6 +464,11 @@ namespace {
         std::size_t duplicates{0};
         std::unordered_map<std::string, std::tuple<bool, std::size_t, std::size_t>> winners;
 
+        // Steps from another folder or of another kind (a variant's or not) are another look, RSV keeps its base
+        // steps next to the patches' first step
+        std::unordered_map<std::string, std::pair<bool, std::size_t>> stepSources;
+        std::size_t otherSteps{0};
+
         for (auto& file : files) {
             if (const auto existing{a_pack.textures.find(file.key)}; existing != a_pack.textures.end()) {
                 if (winners[file.key] == std::tuple{file.renamed, file.folder, file.depth} &&
@@ -472,6 +478,16 @@ namespace {
                 }
 
                 continue;
+            }
+
+            if (const auto step{ReadStep(file.key)}) {
+                const std::pair source{file.renamed, file.folder};
+                const auto [known, first]{stepSources.try_emplace(step->first, source)};
+
+                if (!first && known->second != source) {
+                    ++otherSteps;
+                    continue;
+                }
             }
 
             MarkSex(a_pack, file.key);
@@ -489,6 +505,13 @@ namespace {
         }
 
         a_pack.duplicateFiles = duplicates;
+
+        if (otherSteps > 0) {
+            logger::info(
+                "The skin pack {} leaves out {} weight steps from another folder or variant than their file's first "
+                "step",
+                a_pack.name, otherSteps);
+        }
 
         if (duplicates > duplicatesLogged) {
             logger::warn(
@@ -704,6 +727,12 @@ bool Skin::Packs::IsGenitalKey(const std::string_view a_key) {
     return IsFemaleGenitalKey(a_key) || IsMaleGenitalKey(a_key);
 }
 
+bool Skin::Packs::IsHeadNormalKey(const std::string_view a_key) {
+    const auto file{FileName(a_key)};
+
+    return file.contains("head") && file.ends_with("_msn.dds");
+}
+
 bool Skin::Packs::IsSharedRaceFolder(const std::string_view a_folder) {
     return std::ranges::any_of(sharedRaceFolders, [=](const auto& a_race) { return a_race.first == a_folder; });
 }
@@ -755,13 +784,17 @@ const std::string* Skin::Packs::Find(const Pack& a_pack, const std::string& a_ke
     const std::string_view folder{a_key.data(), slash};
     const std::string_view file{std::string_view{a_key}.substr(slash + 1)};
 
-    // Each race's head is its own mesh, so a head normal map only fits that race
-    if (file.contains("head") && file.ends_with("_msn.dds")) return nullptr;
-
     for (const auto& [race, shared] : sharedRaceFolders) {
         if (folder != race) continue;
 
-        return lookup(std::format("{}\\{}", shared, file));
+        if (const auto* const texture{lookup(std::format("{}\\{}", shared, file))}) return texture;
+
+        // Every human, elf and orc head is the same mesh, only the Orcs' head normal map has its own name
+        if (file == std::format("{}headorc_msn.dds", shared)) {
+            return lookup(std::format("{0}\\{0}head_msn.dds", shared));
+        }
+
+        return nullptr;
     }
 
     return nullptr;
@@ -808,12 +841,13 @@ namespace {
 
         const auto folder{rest.substr(0, slash)};
         const auto file{rest.substr(slash + 1)};
-        // A folder like asianfemale doesn't tell the head's race, and each race's head is its own mesh
-        const bool headNormal{file.contains("head") && file.ends_with("_msn.dds")};
+        // Beast races' heads are their own meshes
+        const bool beastHead{file.contains("head") && file.ends_with("_msn.dds") &&
+                             (folder.contains("khajiit") || folder.contains("argonian"))};
         const auto sex{SexFolder(folder)};
-        const auto raceKey{IsRaceFolder(folder)        ? std::string{rest}
-                           : sex.empty() || headNormal ? std::string{}
-                                                       : std::format("{}\\{}", sex, file)};
+        const auto raceKey{IsRaceFolder(folder)       ? std::string{rest}
+                           : sex.empty() || beastHead ? std::string{}
+                                                      : std::format("{}\\{}", sex, file)};
 
         if (raceKey.empty()) return {.key = std::string{a_key}};
 
@@ -874,21 +908,58 @@ std::vector<std::string> Skin::Packs::OwnPathKeys(const std::string_view a_key, 
 
     if (!a_skin) return {std::format("mouth\\{}", file)};
 
-    // Each race's head is its own mesh, and an own path doesn't tell the race
-    if (file.contains("head") && file.ends_with("_msn.dds")) return {};
-
     // NPC mods for UBE keep the body, hands and head files in any of their folders
     if (a_key.starts_with(ubePrefix)) {
         return {std::format("{}body\\{}", ubePrefix, file), std::format("{}head\\{}", ubePrefix, file)};
     }
 
-    if (file.contains("female")) return {std::format("female\\{}", file)};
+    const auto sexKeys = [&](const std::string_view a_sex) {
+        std::vector<std::string> keys{std::format("{}\\{}", a_sex, file)};
 
-    if (file.contains("male")) return {std::format("male\\{}", file)};
+        // Every human, elf and orc head is the same mesh, only the Orcs' head normal map has its own name
+        if (file == std::format("{}headorc_msn.dds", a_sex)) {
+            keys.push_back(std::format("{0}\\{0}head_msn.dds", a_sex));
+        }
+
+        return keys;
+    };
+
+    if (file.contains("female")) return sexKeys("female");
+
+    if (file.contains("male")) return sexKeys("male");
 
     // Women's heads use male\blankdetailmap.dds too
     return {std::format("{}\\{}", a_female ? "female" : "male", file),
             std::format("{}\\{}", a_female ? "male" : "female", file)};
+}
+
+std::optional<Skin::Packs::FaceKeys> Skin::Packs::ReadFaceKey(const std::string_view a_key) {
+    const auto slash{a_key.find('\\')};
+
+    if (slash == std::string_view::npos || a_key.find('\\', slash + 1) != std::string_view::npos) return std::nullopt;
+
+    const auto folder{a_key.substr(0, slash)};
+    const auto sex{SexFolder(folder)};
+
+    // Beast races' heads are their own meshes, and the elders' folders aren't a sex folder
+    if (sex.empty() || folder.contains("khajiit") || folder.contains("argonian")) return std::nullopt;
+
+    auto stem{a_key.substr(slash + 1)};
+
+    if (!stem.ends_with(".dds")) return std::nullopt;
+
+    stem.remove_suffix(4);
+
+    const auto underscore{stem.find('_')};
+    const auto name{stem.substr(0, underscore)};
+    const auto suffix{underscore == std::string_view::npos ? std::string_view{} : stem.substr(underscore)};
+    const auto head{std::format("{}head", sex)};
+    const bool vampire{name == head + "vampire"};
+
+    if (name != head && name != head + "orc" && !vampire) return std::nullopt;
+
+    return FaceKeys{.vampire = std::format("{0}\\{0}headvampire{1}.dds", sex, suffix),
+                    .living = vampire ? std::format("{0}\\{0}head{1}.dds", sex, suffix) : std::string{a_key}};
 }
 
 bool Skin::Packs::IsCotrPath(const std::string_view a_path) {

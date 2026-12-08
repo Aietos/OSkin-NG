@@ -1,6 +1,7 @@
 #include "Preview/Preview.h"
 
 #include "Skin/Distribution.h"
+#include "Preview/Camera.h"
 #include "Preview/Physics.h"
 #include "SKSEMenuFramework.h"
 #include "STL.h"
@@ -107,16 +108,6 @@ namespace Preview {
             state->freeRotation = a_backup.freeRotation;
             state->freeRotationEnabled = a_backup.freeRotationEnabled;
             camera->Update();
-        }
-
-        // The free camera is used since nothing else moves it. The third person camera had its free rotation
-        // turned off for some actors, and its collision pulls it in front of pillars
-        // Switching cameras can change whether time is frozen, so that's kept
-        void ToggleFreeCamera(RE::PlayerCamera* a_camera) {
-            auto& mainData{RE::Main::GetSingleton()->GetRuntimeData()};
-            const bool frozen{mainData.freezeTime};
-            a_camera->ToggleFreeCameraMode(false);
-            mainData.freezeTime = frozen;
         }
 
         // Taken from Light Placer. Nodes go through the game's task queue when it says they must,
@@ -310,9 +301,8 @@ namespace Preview {
 
         Present();
 
-        logger::info(
-            "Preview: began on {} ({:08X}), camera {}", a_actor->GetDisplayFullName(), a_actor->GetFormID(),
-            presented_ ? "frames them" : (framingAvailable_ ? "waiting for the free camera" : "left as it was"));
+        logger::info("Preview: began on {} ({:08X}), camera {}", a_actor->GetDisplayFullName(), a_actor->GetFormID(),
+                     presented_ ? "frames them" : (framingAvailable_ ? "waiting for the camera" : "left as it was"));
 
         UpdateCopy();
         return true;
@@ -417,11 +407,10 @@ namespace Preview {
         disabledCopies_.clear();
         if (!sceneActive_) return;
 
-        // Frozen time outlives the game being loaded, and the free camera is switched off so the loaded game
-        // doesn't start in it
-        if (auto* const camera{RE::PlayerCamera::GetSingleton()};
-            camera && cameraBackup_ && cameraBackup_->switched && camera->IsInFreeCameraMode()) {
-            ToggleFreeCamera(camera);
+        // Frozen time outlives the game being loaded, and the preview's camera is left so the loaded game doesn't
+        // start in it
+        if (cameraBackup_) {
+            Camera::Leave(RE::PlayerCamera::GetSingleton(), cameraBackup_->previous.get());
         }
         if (frozeTime_) {
             RE::Main::GetSingleton()->GetRuntimeData().freezeTime = false;
@@ -444,24 +433,28 @@ namespace Preview {
 
         auto* const camera{RE::PlayerCamera::GetSingleton()};
 
-        // The preview uses the game's free camera, which camera mods like SmoothCam leave alone
+        // The third person camera isn't used because some actors lock its rotation and its collision moves it
         framingAvailable_ = camera && !REL::Module::IsVR();
 
-        // Present frames the actor once the camera switched, which can take it a frame
         if (framingAvailable_) {
             cameraBackup_.emplace();
+            cameraBackup_->previous = camera->currentState;
+
             if (const auto* const state{GetActiveFreeCameraState(camera)}) {
+                cameraBackup_->freeCamera = true;
                 cameraBackup_->translation = state->translation;
                 cameraBackup_->rotation = state->rotation;
-            } else {
-                if (const auto* const thirdPerson{GetActiveThirdPersonState(camera)}) {
-                    cameraBackup_->thirdPerson = ThirdPersonBackup{camera->currentState->id, thirdPerson->freeRotation,
-                                                                   thirdPerson->freeRotationEnabled};
-                }
-
-                ToggleFreeCamera(camera);
-                cameraBackup_->switched = true;
+            } else if (const auto* const thirdPerson{GetActiveThirdPersonState(camera)}) {
+                cameraBackup_->thirdPerson = ThirdPersonBackup{camera->currentState->id, thirdPerson->freeRotation,
+                                                               thirdPerson->freeRotationEnabled};
+            } else if (camera->IsInFirstPerson()) {
+                // The player's body isn't shown from first person
+                camera->ForceThirdPerson();
+                logger::info("Preview: the camera was in first person, it went to third person first, {}",
+                             camera->IsInThirdPerson() ? "right away" : "not right away");
             }
+
+            Camera::Enter(camera);
         }
 
         // SKSE Menu Framework freezes time unless its FreezeTimeOnMenu setting is off, then the actor would walk away
@@ -487,10 +480,10 @@ namespace Preview {
         }
 
         logger::info("Preview: scene began, the camera {}, time {}, blur {}, HUD {}",
-                     !framingAvailable_        ? "is left alone"
-                     : cameraBackup_->switched ? (camera->IsInFreeCameraMode() ? "switched to the free camera"
-                                                                               : "is switching to the free camera")
-                                               : "was in the free camera already",
+                     !framingAvailable_          ? "is left alone"
+                     : !Camera::IsOn(camera)     ? "didn't switch to the preview's"
+                     : cameraBackup_->freeCamera ? "switched to the preview's from the free camera"
+                                                 : "switched to the preview's",
                      frozeTime_ ? "frozen" : "already frozen", removedBlur_ ? "removed" : "not found",
                      hiddenHUD_ ? "hidden" : "not shown");
     }
@@ -526,9 +519,20 @@ namespace Preview {
     }
 
     void Session::Present(const bool a_keepView) {
-        if (!actor_ || !framingAvailable_) return;
+        if (!actor_) return;
 
-        if (!GetActiveFreeCameraState(RE::PlayerCamera::GetSingleton())) {
+        if (!framingAvailable_) {
+            ShowAll(hiddenActors_);
+
+            if (auto* const object{copyShown_ ? target_->Get3D(false) : nullptr}; object && !object->GetAppCulled()) {
+                object->SetAppCulled(true);
+                hiddenActors_.emplace_back(object);
+            }
+
+            return;
+        }
+
+        if (!Camera::IsOn(RE::PlayerCamera::GetSingleton())) {
             presented_ = false;
             return;
         }
@@ -556,9 +560,25 @@ namespace Preview {
             }
         };
 
+        auto* const player{RE::PlayerCharacter::GetSingleton()};
+
+        // The game only hides the first person arms in the third person camera's update, which never runs here
+        if (auto* const arms{player->Get3D(true)}; arms && arms != player->Get3D(false) && !arms->GetAppCulled()) {
+            arms->SetAppCulled(true);
+            hiddenActors_.emplace_back(arms);
+
+            RE::BSVisit::TraverseScenegraphGeometries(arms, [&](RE::BSGeometry* a_geometry) {
+                if (!a_geometry->GetAppCulled()) {
+                    a_geometry->SetAppCulled(true);
+                    hiddenActors_.emplace_back(a_geometry);
+                }
+                return RE::BSVisit::BSVisitControl::kContinue;
+            });
+        }
+
         // Their body can still be hidden from first person, which the camera update undoes, so it's hidden either way
         // The camera puts it back once the preview ends
-        if (auto* const player{RE::PlayerCharacter::GetSingleton()}; player != actor_.get()) {
+        if (player != actor_.get()) {
             if (auto* const body{player->Get3D(false)}) {
                 body->SetAppCulled(true);
                 hiddenActors_.emplace_back(body);
@@ -716,14 +736,11 @@ namespace Preview {
         if (!presented_) return;
 
         auto* const camera{RE::PlayerCamera::GetSingleton()};
-        auto* const state{GetActiveFreeCameraState(camera)};
-        if (!state) return;
 
-        // Set right before the update, so nothing else moves it. rotation.x is the pitch and rotation.y the yaw,
-        // as Photo Mode sets them
-        state->translation = CameraPosition(view_);
-        state->rotation.x = view_.pitch;
-        state->rotation.y = CameraYaw(view_);
+        if (!Camera::IsOn(camera)) return;
+
+        const auto position{CameraPosition(view_)};
+        Camera::Place(position, view_.pitch, CameraYaw(view_));
         camera->Update();
 
         // The camera's update can show the player again, and fade in actors near it
@@ -733,7 +750,7 @@ namespace Preview {
 
         if (occludersDirty_) {
             occludersDirty_ = false;
-            UpdateOccluders(state->translation);
+            UpdateOccluders(position);
         }
     }
 
@@ -743,18 +760,16 @@ namespace Preview {
         if (!cameraBackup_ || !camera) return;
         const auto& backup{*cameraBackup_};
 
-        // Switching back returns to the camera the player left. Only if the free camera is still on,
-        // or switching would turn it on
-        if (backup.switched) {
-            if (camera->IsInFreeCameraMode()) {
-                ToggleFreeCamera(camera);
-            }
-        } else if (auto* const state{GetActiveFreeCameraState(camera)}) {
+        if (!Camera::Leave(camera, backup.previous.get())) {
+            logger::info("Preview: the camera was switched by something else, it's left as it is");
+        }
+
+        if (auto* const state{backup.freeCamera ? GetActiveFreeCameraState(camera) : nullptr}) {
             state->translation = backup.translation;
             state->rotation = backup.rotation;
         }
 
-        if (backup.switched && backup.thirdPerson) {
+        if (backup.thirdPerson) {
             SKSE::GetTaskInterface()->AddTask(
                 [thirdPerson{*backup.thirdPerson}] { RestoreThirdPerson(thirdPerson, 5); });
         } else {
@@ -1044,6 +1059,10 @@ namespace Preview {
             } else {
                 // Placed again even when it doesn't move, so nothing else moves it and the player stays hidden
                 QueueCameraUpdate();
+            }
+        } else {
+            for (const auto& object : hiddenActors_) {
+                object->SetAppCulled(true);
             }
         }
 

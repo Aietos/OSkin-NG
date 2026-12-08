@@ -633,11 +633,21 @@ namespace {
                     continue;
                 }
 
-                // A head normal map only fits its own race, so the pack may have none for this NPC's head
+                // The pack may only have head normal maps for other races, or a beast race's head
                 const auto* const pack{Skin::FaceNormalPack(resolved.mix, gameNormal, resolved.paths)};
 
                 if (!pack) {
-                    row(label, gameSkin, Translate("oskin_sources_none_for_race", from.pack->name), true);
+                    // Only a picked head normal map changes an NPC's own one, never a beast race's or a CotR head's
+                    const auto* const picked{resolved.mix.headNormal};
+                    const auto& paths{resolved.paths};
+                    const bool changeable{Skin::Packs::ReadGamePath(gameNormal).kind == Skin::Packs::PathKind::kOwn &&
+                                          paths.ownPaths && !paths.beast && !paths.cotrHead};
+
+                    row(label, gameSkin,
+                        changeable && !picked
+                            ? UI::Translations::Get("oskin_sources_own_head_normal")
+                            : Translate("oskin_sources_none_for_race", changeable ? picked->name : from.pack->name),
+                        true);
                     continue;
                 }
 

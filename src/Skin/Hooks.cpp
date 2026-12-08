@@ -1,11 +1,13 @@
 #include "Skin/Hooks.h"
 
 #include "Skin/Distribution.h"
+#include "Skin/Loader.h"
 
 namespace {
     template <class T>
     struct Load3D {
         static RE::NiAVObject* thunk(T* a_this, const bool a_backgroundLoading) {
+            const Skin::Loader::BackgroundLoad backgroundLoad{a_backgroundLoading, a_this};
             auto* const root{func(a_this, a_backgroundLoading)};
 
             // The 3D was built again, so the skin paths the actor has start over from it
@@ -191,6 +193,8 @@ void Skin::Hooks::Install() {
     const REL::Relocation<std::uintptr_t> attach{REL::VariantID(15535, 15712, 0x1DB9E0)};
 
     HookPrologue<AttachBipedObject>(attach.address(), "the biped object attach");
+
+    Skin::Loader::Install();
 
     static NiNodeUpdateSink niNodeUpdateSink;
 

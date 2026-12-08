@@ -1,5 +1,6 @@
 #include "API/Links.h"
 #include "Config/Config.h"
+#include "Papyrus/Papyrus.h"
 #include "STL.h"
 #include "Skin/Distribution.h"
 #include "Skin/Hooks.h"
@@ -116,6 +117,8 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse) {
     SKSE::Init(a_skse, {.log = false, .trampoline = true, .trampolineSize = Skin::Hooks::TrampolineSize});
 
     stl::mainThreadId = std::this_thread::get_id();
+
+    Papyrus::Bind();
 
     if (const auto* const message = SKSE::GetMessagingInterface(); !message->RegisterListener(SKSEMessageHandler)) {
         return false;

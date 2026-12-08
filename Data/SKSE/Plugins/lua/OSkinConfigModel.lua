@@ -123,6 +123,7 @@ local types = {
                 {"type", "array"},
             })},
             {"vampire", object({{"description", "true: only vampires. false: no vampires. Without it, both."}, {"type", "boolean"}})},
+            {"chance", object({{"description", "Only this percent of the NPCs the rule would fit, from 0 to 100. Each NPC gets the same answer every time, until they're re-rolled. Without it, all of them."}, {"maximum", 100}, {"minimum", 0}, {"type", "number"}})},
             {"obodyPreset", object({{"description", "Only NPCs whose OBody preset is one of these BodySlide presets, by the name in the preset file. Needs OBody NG."}, {"items", ref("NonEmptyString")}, {"type", "array"}})},
             {"skins", object({{"description", "The packs or mixes the rule gives, one per NPC. \"*\" is every skin with body color maps for the NPC's sex."}, {"items", ref("SkinName")}, {"minItems", 1}, {"type", "array"}})},
             {"exceptSkins", object({{"description", "The skins \"*\" leaves out."}, {"items", ref("SkinName")}, {"type", "array"}})},

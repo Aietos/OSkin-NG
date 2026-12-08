@@ -1,24 +1,45 @@
--- Local build task: `xmake dist`.
+-- Local build tasks: `xmake papyrus` and `xmake dist`.
 -- Add `includes("xmake/tasks.lua")` to xmake.lua.
 --
 -- NOTE: xmake script bodies (on_run) can't see file-level `local`s, so every constant
--- lives inside the function.
---
--- Taken from OBody NG, without the Papyrus step (OSkin has no scripts yet).
+-- lives inside the function or in xmake/modules/papyrus.lua.
 
--- xmake dist: DLL + package + zip (local equivalent of the GitHub CI) --------
-task("dist")
+add_moduledirs(path.join(os.scriptdir(), "modules"))
+
+-- xmake papyrus: only compile the Papyrus scripts with Pyro -----------------
+task("papyrus")
     set_category("plugin")
     set_menu {
-        usage = "xmake dist [options]",
-        description = "Build the mod locally: build the DLL and create the release zip.",
+        usage = "xmake papyrus",
+        description = "Compile the Papyrus scripts with Pyro (settings come from pyro.config.json).",
         options = {
-            {"d", "skip-dll", "k", nil, "Don't compile the DLL; package the DLL/PDB already in build/ (if any)."}
+            {"f", "force-overwrite", "k", nil, "Re-download remote imports (GitHub/Bitbucket) even if unchanged."}
         }
     }
 
     on_run(function ()
         import("core.base.option")
+        import("papyrus")
+        papyrus.compile({force_overwrite = option.get("force-overwrite")})
+    end)
+task_end()
+
+-- xmake dist: Pyro + DLL + package + zip (local equivalent of the GitHub CI) --
+task("dist")
+    set_category("plugin")
+    set_menu {
+        usage = "xmake dist [options]",
+        description = "Build the mod locally: compile Papyrus with Pyro, build the DLL and create the release zip.",
+        options = {
+            {"k", "skip-papyrus", "k", nil, "Skip the Pyro/Papyrus step and reuse the .pex files already in Data/Scripts."},
+            {"d", "skip-dll", "k", nil, "Don't compile the DLL; package the DLL/PDB already in build/ (if any)."},
+            {"f", "force-overwrite", "k", nil, "Re-download remote imports (GitHub/Bitbucket) even if unchanged."}
+        }
+    }
+
+    on_run(function ()
+        import("core.base.option")
+        import("papyrus")
 
         local PROJECT_NAME = "OSkin"
         local STAGE_DIR    = path.join("contrib", "Package")
@@ -26,13 +47,18 @@ task("dist")
 
         local function step(msg) cprint("${bright green}>> ${clear}" .. msg) end
 
-        -- 1. DLL
+        -- 1. Papyrus
+        if not option.get("skip-papyrus") then
+            papyrus.compile({force_overwrite = option.get("force-overwrite")})
+        end
+
+        -- 2. DLL
         if not option.get("skip-dll") then
             step("Building " .. PROJECT_NAME .. ".dll")
             os.execv(os.programfile(), {"-y", PROJECT_NAME})
         end
 
-        -- 2. Stage
+        -- 3. Stage
         step("Assembling package in " .. STAGE_DIR)
         os.tryrm(STAGE_DIR)
         os.mkdir(STAGE_DIR)
@@ -40,6 +66,10 @@ task("dist")
         if not os.isdir("Data") then raise("Data/ folder not found") end
         for _, entry in ipairs(os.filedirs(path.join("Data", "*"))) do
             os.cp(entry, STAGE_DIR)
+        end
+
+        if #os.files(path.join(STAGE_DIR, "Scripts", "*.pex")) == 0 then
+            raise("No .pex files in Data/Scripts - compile the scripts first (xmake papyrus)")
         end
 
         local plugins = path.join(STAGE_DIR, "SKSE", "Plugins")
@@ -64,7 +94,7 @@ task("dist")
 
         for _, junk in ipairs(os.files(path.join(STAGE_DIR, "**", ".git*"))) do os.rm(junk) end
 
-        -- 3. Zip
+        -- 4. Zip
         local version = io.readfile("xmake.lua"):match('set_version%("([^"]+)"%)')
         if not version then raise("Could not read the version from xmake.lua") end
 

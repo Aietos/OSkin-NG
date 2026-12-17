@@ -108,7 +108,12 @@ namespace Skin {
         bool female{false};
         bool vampire{false};
         bool beast{false};
+        bool ube{false};
+        std::string raceHeadNormal;
     };
+
+    RE::BSVisit::BSVisitControl VisitGeometries(
+        RE::NiAVObject* a_object, const std::function<RE::BSVisit::BSVisitControl(RE::BSGeometry*)>& a_visit);
 
     std::uint32_t Apply(RE::Actor* a_actor, RE::NiAVObject* a_root, const Mix* a_mix, const PathRules& a_rules,
                         std::string_view a_source);
@@ -126,6 +131,8 @@ namespace Skin {
 
     // The keys of the game's own textures (from before any swap) on the actor's meshes, of those a_isKey takes
     std::vector<std::string> WornKeys(RE::Actor* a_actor, bool (*a_isKey)(std::string_view));
+
+    std::string WornFaceNormal(RE::Actor* a_actor);
 
     // RaceMenu's overlays ("Body [Ovl0]", "Face [SOvl0]") hold paint like tattoos or pubic hair from any folder, their
     // other textures are copies of the skin under them

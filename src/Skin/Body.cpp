@@ -62,8 +62,14 @@ RE::BGSHeadPart* Skin::GetFaceHeadPart(RE::Actor* a_actor) {
     if (auto* const part{npc->GetCurrentHeadPartByType(Type::kFace)}) return part;
 
     // An NPC without a face of its own has its race's
-    const auto sex{npc->GetSex() == RE::SEX::kFemale ? RE::SEXES::kFemale : RE::SEXES::kMale};
-    const auto* const data{npc->race ? npc->race->faceRelatedData[sex] : nullptr};
+    return GetRaceFaceHeadPart(npc->race, npc->GetSex() == RE::SEX::kFemale);
+}
+
+RE::BGSHeadPart* Skin::GetRaceFaceHeadPart(RE::TESRace* a_race, const bool a_female) {
+    using Type = RE::BGSHeadPart::HeadPartType;
+
+    const auto* const data{a_race ? a_race->faceRelatedData[a_female ? RE::SEXES::kFemale : RE::SEXES::kMale]
+                                  : nullptr};
 
     if (!data || !data->headParts) return nullptr;
 

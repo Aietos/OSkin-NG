@@ -32,6 +32,7 @@ namespace Parser {
         std::string ears;
         std::string femaleGenitals;
         std::string maleGenitals;
+        std::vector<std::string_view> defaultSkin;
     };
 
     std::optional<std::string> SaveMix(std::string_view a_name, const MixParts& a_parts);

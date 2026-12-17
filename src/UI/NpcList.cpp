@@ -56,8 +56,12 @@ namespace {
     std::wstring Query(const char* a_search) { return UI::Util::ToLowerWide(UI::Util::Utf8ToWide(a_search)); }
 
     NpcEntry MakeEntry(RE::Actor* a_actor, const float a_distance) {
-        const char* const displayName{a_actor->GetDisplayFullName()};
-        std::string name{displayName && *displayName ? displayName : std::format("{:08X}", a_actor->GetFormID())};
+        auto name{UI::Util::GameText(a_actor->GetDisplayFullName())};
+
+        if (name.empty()) {
+            name = std::format("{:08X}", a_actor->GetFormID());
+        }
+
         auto searchText{UI::Util::ToLowerWide(UI::Util::Utf8ToWide(name))};
         return {a_actor->GetFormID(), std::move(name), std::move(searchText), a_distance};
     }

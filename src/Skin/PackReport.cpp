@@ -1,6 +1,7 @@
 #include "Skin/PackReport.h"
 
 #include "STL.h"
+#include "UI/Util.h"
 
 namespace {
     using namespace Skin::PackReport;
@@ -216,7 +217,7 @@ std::string Skin::PackReport::RaceName(const std::string_view a_folder) {
     }
 
     const auto* const race{editorID ? RE::TESForm::LookupByEditorID<RE::TESRace>(editorID) : nullptr};
-    const char* const name{race ? race->GetName() : nullptr};
+    auto name{race ? UI::Util::GameText(race->GetName()) : std::string{}};
 
-    return name && *name ? std::string{name} : std::string{a_folder};
+    return name.empty() ? std::string{a_folder} : name;
 }

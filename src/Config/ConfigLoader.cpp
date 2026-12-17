@@ -1389,6 +1389,16 @@ std::optional<std::string> Parser::SaveMix(const std::string_view a_name, const 
             }
         }
 
+        if (!a_parts.defaultSkin.empty()) {
+            rapidjson::Value parts{rapidjson::kArrayType};
+
+            for (const auto part : a_parts.defaultSkin) {
+                parts.PushBack(text(part), allocator);
+            }
+
+            mix.AddMember("defaultSkin", parts, allocator);
+        }
+
         logger::info("{}: setting skinMixes {}", InGameConfigFileName, a_name);
 
         if (const auto found{mixes.FindMember(StringValue(a_name))}; found != mixes.MemberEnd()) {

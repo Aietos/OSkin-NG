@@ -64,7 +64,8 @@ namespace Skin::Packs {
 
     GamePath ReadGamePath(std::string_view a_texturePath);
 
-    std::vector<std::string> OwnPathKeys(std::string_view a_key, bool a_skin, bool a_female);
+    std::vector<std::string> OwnPathKeys(std::string_view a_key, bool a_skin, bool a_female,
+                                         std::optional<std::string_view> a_bodyEnding);
 
     struct FaceKeys {
         std::string vampire;

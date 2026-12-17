@@ -148,6 +148,7 @@ Parser::Rule Parser::ParseRule(const std::string_view a_name, const rapidjson::V
                               {"voiceType", &rule.voiceTypes},
                               {"plugin", &rule.plugins},
                               {"obodyPreset", &rule.presets},
+                              {"baseSkin", &rule.baseSkins},
                               {"skins", &rule.skins},
                               {"exceptSkins", &rule.exceptSkins}}) {
         if (const auto* const values{member(key)}) {
@@ -218,6 +219,16 @@ void Parser::Config::ProcessRules() {
             }
         }
 
+        for (const auto& skin : rule.baseSkins) {
+            if (!FindSkin(skin)) {
+                logger::warn("The rule {} lists the base skin {}, but there's no such pack or mix", rule.name, skin);
+            }
+        }
+
+        if (rule.wholeSkin && !rule.baseSkins.empty()) {
+            logger::warn("The rule {} has baseSkin but gives the whole skin, it never fits. Give it parts", rule.name);
+        }
+
         if (!rule.wholeSkin && std::ranges::none_of(rule.parts, std::identity{})) {
             logger::warn("The rule {} sets no part, it does nothing", rule.name);
         }
@@ -230,11 +241,21 @@ void Parser::Config::ProcessRules() {
             usesPresets = true;
         }
 
-        logger::info("Rule {}: {}{}{}", rule.name, rule.wholeSkin ? "whole skin" : "some parts",
+        if (!rule.off && !rule.baseSkins.empty()) {
+            usesBaseSkins = true;
+        }
+
+        std::string baseSkins;
+
+        for (const auto& skin : rule.baseSkins) {
+            baseSkins += (baseSkins.empty() ? ", on the base skins " : ", ") + skin;
+        }
+
+        logger::info("Rule {}: {}{}{}{}", rule.name, rule.wholeSkin ? "whole skin" : "some parts",
                      rule.gameSkin
                          ? ", game skin"
                          : std::format(", {} skins{}", rule.skins.size(), rule.allSkins ? " and all skins" : ""),
-                     rule.off ? ", off" : "");
+                     baseSkins, rule.off ? ", off" : "");
         rules.push_back(std::move(rule));
     }
 }
@@ -331,8 +352,41 @@ void Parser::Config::ProcessSkins() {
             mix.femaleGenitals = pack("femaleGenitals");
             mix.maleGenitals = pack("maleGenitals");
 
+            if (const auto field{fields.FindMember("defaultSkin")};
+                field != fields.MemberEnd() && field->value.IsArray()) {
+                for (const auto& part : field->value.GetArray()) {
+                    const auto found{part.IsString() ? std::ranges::find(Skin::FieldNames, View(part))
+                                                     : Skin::FieldNames.end()};
+
+                    if (found == Skin::FieldNames.end()) {
+                        logger::warn("The mix {} lists {} under defaultSkin, which isn't a part, so it's skipped", name,
+                                     part.IsString() ? View(part) : "a value that isn't text");
+                        continue;
+                    }
+
+                    const auto index{static_cast<Skin::Field>(found - Skin::FieldNames.begin())};
+
+                    if (mix.Get(index)) {
+                        logger::warn("The mix {} names a pack and the default skin for {}, it takes the pack", name,
+                                     *found);
+                        continue;
+                    }
+
+                    mix.gameParts[index] = true;
+                }
+            }
+
             if (!mix.SetsAny()) {
-                logger::warn("The mix {} names no packs that exist, it's ignored", name);
+                const bool namesPacks{std::ranges::any_of(Skin::FieldNames, [&](const std::string_view a_field) {
+                    return fields.HasMember(a_field.data());
+                })};
+
+                if (namesPacks) {
+                    logger::warn("The mix {} names no packs that exist, it's ignored", name);
+                } else {
+                    logger::warn("The mix {} names no pack, a mix needs one, it's ignored", name);
+                }
+
                 continue;
             }
 
@@ -375,6 +429,8 @@ bool Parser::Config::CanGiveSkin(const Skin::Mix& a_skin, const bool a_female, c
 }
 
 bool Parser::Config::HasBodyColor(const Skin::Mix& a_skin, const bool a_female) {
+    if (a_skin.gameParts[Skin::kDiffuse]) return false;
+
     const auto* const pack{a_skin.diffuse ? a_skin.diffuse : a_skin.base};
 
     if (!pack) return false;

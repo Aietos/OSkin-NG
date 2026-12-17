@@ -105,6 +105,27 @@
         "maleGenitals": {
           "$ref": "#/definitions/SkinName",
           "description": "The pack the male genitals take their textures from (SOS and TNG, TRX for men and futa, ERF). Without it, they follow the body."
+        },
+        "defaultSkin": {
+          "description": "The parts that keep the character's default skin, the one the game or their own mod gives them, like an NPC mod's own head normal map: diffuse, normal, subsurface, specular, head, headNormal, teeth, ears, femaleGenitals, maleGenitals. A part named above with a pack takes the pack. The mix still needs a pack.",
+          "items": {
+            "enum": [
+              "diffuse",
+              "normal",
+              "subsurface",
+              "specular",
+              "head",
+              "headNormal",
+              "teeth",
+              "ears",
+              "femaleGenitals",
+              "maleGenitals"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
         }
       },
       "minProperties": 1,
@@ -224,6 +245,14 @@
           },
           "type": "array"
         },
+        "baseSkin": {
+          "description": "Only NPCs whose skin from the rules (the first whole-skin rule that fits them) is one of these packs or mixes, or a mix built on one of these packs. Needs parts. Skins picked by hand skip the rules.",
+          "items": {
+            "$ref": "#/definitions/SkinName"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
         "skins": {
           "description": "The packs or mixes the rule gives, one per NPC. \"*\" is every skin with body color maps for the NPC's sex.",
           "items": {
@@ -260,6 +289,11 @@
           ]
         }
       ],
+      "dependencies": {
+        "baseSkin": [
+          "parts"
+        ]
+      },
       "type": "object"
     },
     "skinRules": {
@@ -291,7 +325,7 @@
         "$ref": "#/definitions/SkinMix"
       },
       "default": {},
-      "description": "Named mixes of packs. A mix takes each part it names from that pack, and everything else from its base, or without a base keeps the character's default skin there. A mix can't use a pack's name. Wherever a skin name goes, it can be a pack or a mix.",
+      "description": "Named mixes of packs. A mix takes each part it names from that pack, the parts in defaultSkin keep the character's default skin, and everything else comes from its base, or without a base keeps the character's default skin there. A mix can't use a pack's name. Wherever a skin name goes, it can be a pack or a mix.",
       "propertyNames": {
         "$ref": "#/definitions/SkinName"
       },

@@ -94,7 +94,7 @@ namespace {
                 continue;
             }
 
-            const std::string name{npc->GetName() ? npc->GetName() : ""};
+            const std::string name{UI::Util::GameText(npc->GetName())};
             const auto plugin{PluginOf(npc)};
 
             if (plugin.empty()) continue;
@@ -127,7 +127,7 @@ namespace {
             // The config names them by editor ID, one without it can't be named
             if (editorID.empty()) continue;
 
-            Add(a_kind, EditorIDLabel(editorID, form->GetName()), editorID);
+            Add(a_kind, EditorIDLabel(editorID, UI::Util::FormFullName(form).c_str()), editorID);
         }
 
         SortByLabel(List(a_kind));

@@ -30,6 +30,7 @@ namespace Parser {
         std::optional<std::pair<float, float>> weight;
         std::optional<bool> vampire;
         std::vector<std::string> presets;
+        std::vector<std::string> baseSkins;
         // In percent, 0 to 100
         std::optional<float> chance;
         std::vector<std::string> skins;
@@ -78,6 +79,8 @@ namespace Parser {
 
         [[nodiscard]] bool UsesPresets() const { return usesPresets; }
 
+        [[nodiscard]] bool UsesBaseSkins() const { return usesBaseSkins; }
+
         [[nodiscard]] static bool IsNPCFromPlugin(const RE::TESNPC* a_npc, std::string_view a_plugin);
 
         [[nodiscard]] std::uint32_t GetMenuHotkey() const;
@@ -110,6 +113,7 @@ namespace Parser {
         bool ownTexturesGetSkins{false};
         bool excludedNpcsGetSkins{false};
         bool usesPresets{false};
+        bool usesBaseSkins{false};
 
         std::unordered_map<std::string, Skin::Mix> skins;
 

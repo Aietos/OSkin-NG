@@ -65,6 +65,8 @@ namespace {
         logger::info("    left out of the rules: {} {}, own paths mapped {}, Charmers of the Reach head {}, skin {}",
                      ExclusionName(resolved.exclusion), resolved.exclusionDetail, resolved.paths.ownPaths,
                      resolved.paths.cotrHead, resolved.any ? resolved.mix.name : "default");
+        logger::info("    the race's face normal map {}",
+                     resolved.paths.raceHeadNormal.empty() ? "none" : resolved.paths.raceHeadNormal);
     }
 
     std::string TextureName(const RE::NiPointer<RE::NiSourceTexture>& a_texture) {
@@ -105,7 +107,7 @@ void Skin::Diagnostics::LogActor(RE::Actor* a_actor, const std::string_view a_wh
 
     std::size_t emptyOverlays{0};
 
-    RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* a_geometry) {
+    Skin::VisitGeometries(root, [&](RE::BSGeometry* a_geometry) {
         auto* const property{
             netimmerse_cast<RE::BSLightingShaderProperty*>(a_geometry->GetGeometryRuntimeData().shaderProperty.get())};
         auto* const material{property ? static_cast<RE::BSLightingShaderMaterialBase*>(property->material) : nullptr};

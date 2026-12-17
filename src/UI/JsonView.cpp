@@ -2,6 +2,7 @@
 #include "SKSEMenuFramework.h"
 #include "UI/Lookups.h"
 #include "UI/Translations.h"
+#include "UI/Util.h"
 
 namespace {
     const ImGuiMCP::ImVec4 kKey{0.60f, 0.80f, 1.00f, 1.0f};
@@ -66,10 +67,10 @@ namespace {
 
         if (added) {
             const auto* const form{UI::Lookups::FindRecord(a_plugin, a_formID)};
-            const char* const name{form ? form->GetName() : nullptr};
+            const auto name{form ? UI::Util::GameText(form->GetName()) : std::string{}};
 
             it->second = !form ? std::format("  // {}", UI::Translations::Get("oskin_editor_not_found"))
-                               : std::format("  // {}", name && *name ? name : "?");
+                               : std::format("  // {}", name.empty() ? "?" : name);
         }
 
         return it->second;

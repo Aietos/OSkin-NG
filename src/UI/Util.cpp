@@ -1,6 +1,7 @@
 #include "UI/Util.h"
 
 #include "API/Links.h"
+#include "STL.h"
 
 std::string_view UI::Util::TrimWhitespace(std::string_view text) {
     constexpr std::string_view whitespace{" \t\r\n\f\v"};
@@ -23,6 +24,78 @@ std::wstring UI::Util::Utf8ToWide(std::string_view text) {
     std::wstring wide(static_cast<std::size_t>(length), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), length);
     return wide;
+}
+
+namespace {
+    std::uint32_t GameCodePage() {
+        static const std::uint32_t codePage{[] {
+            auto* const settings{RE::INISettingCollection::GetSingleton()};
+            const auto* const setting{settings ? settings->GetSetting("sLanguage:General") : nullptr};
+            const std::string_view language{
+                setting && setting->GetType() == RE::Setting::Type::kString && setting->data.s ? setting->data.s : ""};
+
+            if (stl::cmp(language, "RUSSIAN")) return 1251u;
+
+            if (stl::cmp(language, "POLISH") || stl::cmp(language, "CZECH")) return 1250u;
+
+            if (stl::cmp(language, "TURKISH")) return 1254u;
+
+            if (stl::cmp(language, "JAPANESE")) return 932u;
+
+            if (stl::cmp(language, "CHINESE")) return 936u;
+
+            return 1252u;
+        }()};
+
+        return codePage;
+    }
+}  // namespace
+
+std::string UI::Util::GameText(const char* a_text) {
+    if (!a_text) return {};
+
+    const std::string_view text{a_text};
+    const int size{static_cast<int>(text.size())};
+    const bool ascii{
+        std::ranges::all_of(text, [](const char a_char) { return static_cast<unsigned char>(a_char) < 0x80; })};
+
+    if (ascii || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), size, nullptr, 0) > 0) {
+        return std::string{text};
+    }
+
+    const auto codePage{GameCodePage()};
+    const int wideLength{MultiByteToWideChar(codePage, 0, text.data(), size, nullptr, 0)};
+
+    if (wideLength <= 0) return std::string{text};
+
+    std::wstring wide(static_cast<std::size_t>(wideLength), L'\0');
+    MultiByteToWideChar(codePage, 0, text.data(), size, wide.data(), wideLength);
+
+    const int length{WideCharToMultiByte(CP_UTF8, 0, wide.data(), wideLength, nullptr, 0, nullptr, nullptr)};
+    std::string utf8(static_cast<std::size_t>(length), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), wideLength, utf8.data(), length, nullptr, nullptr);
+
+    return utf8;
+}
+
+std::string UI::Util::FormFullName(const RE::TESForm* a_form) {
+    const RE::TESFullName* fullName{nullptr};
+
+    switch (a_form ? a_form->GetFormType() : RE::FormType::None) {
+        case RE::FormType::Faction:
+            fullName = static_cast<const RE::TESFaction*>(a_form);
+            break;
+        case RE::FormType::Race:
+            fullName = static_cast<const RE::TESRace*>(a_form);
+            break;
+        case RE::FormType::Class:
+            fullName = static_cast<const RE::TESClass*>(a_form);
+            break;
+        default:
+            break;
+    }
+
+    return fullName ? GameText(fullName->fullName.c_str()) : std::string{};
 }
 
 std::wstring UI::Util::ToLowerWide(const std::wstring& text) {

@@ -144,9 +144,6 @@ namespace {
     // Keys tried in turn, a group's keys stand for the same file so each source tries all of them
     struct KeyGroup {
         std::vector<std::string> keys;
-        // An NPC's own head normal map can hold their age or their own face, only a pack picked for the head normal
-        // map replaces it
-        bool headNormalOnly{false};
     };
 
     using KeyGroups = std::vector<KeyGroup>;
@@ -165,14 +162,6 @@ namespace {
             return std::nullopt;
         };
 
-        if (a_group.headNormalOnly) {
-            if (a_mix.gameParts[Skin::kHeadNormal]) return Found{};
-
-            const auto* const pack{a_mix.Get(Skin::kHeadNormal)};
-
-            return pack ? find(*pack) : std::nullopt;
-        }
-
         const auto& first{keys.front()};
         const auto part{first.starts_with("mouth\\")             ? Skin::kTeeth
                         : Skin::Packs::IsFemaleGenitalKey(first) ? Skin::kFemaleGenitals
@@ -180,11 +169,12 @@ namespace {
                                                                  : Skin::kFieldTotal};
 
         // The ears are part of the head, their textures only fit their own mesh. Genitals without their own pack
-        // follow the body's channels
+        // follow the body's channels, teeth aren't skin and come whole from the teeth pack or the base
+        const auto channel{part == Skin::kTeeth ? Skin::kFieldTotal : ChannelField(a_slot)};
         const auto fields{Skin::Packs::IsEarKey(first)
                               ? std::array{Skin::kEars, Skin::kHead, Skin::kFieldTotal, Skin::kFieldTotal}
                               : std::array{a_face && a_slot == Texture::kNormal ? Skin::kHeadNormal : Skin::kFieldTotal,
-                                           a_face ? Skin::kHead : Skin::kFieldTotal, part, ChannelField(a_slot)}};
+                                           a_face ? Skin::kHead : Skin::kFieldTotal, part, channel}};
 
         for (const auto field : fields) {
             if (field == Skin::kFieldTotal) continue;
@@ -210,8 +200,23 @@ namespace {
         return {};
     }
 
-    KeyGroups LookupKeys(const std::string& a_gamePath, const bool a_skin, const bool a_head,
-                         const Skin::PathRules& a_rules) {
+    std::optional<std::string_view> BodyEnding(const Texture a_slot) {
+        switch (a_slot) {
+            case Texture::kDiffuse:
+                return "";
+            case Texture::kNormal:
+                return "_msn";
+            case Texture::kSubsurfaceTint:
+                return "_sk";
+            case Texture::kSpecular:
+                return "_s";
+            default:
+                return std::nullopt;
+        }
+    }
+
+    KeyGroups LookupKeys(const std::string& a_gamePath, const bool a_skin, const bool a_head, const bool a_faceHead,
+                         const Skin::PathRules& a_rules, const Texture a_slot) {
         using Kind = Skin::Packs::PathKind;
 
         const auto game{Skin::Packs::ReadGamePath(a_gamePath)};
@@ -248,8 +253,17 @@ namespace {
         // Beast races' heads are their own meshes
         if (headNormal && a_rules.beast) return groups;
 
-        for (auto& key : Skin::Packs::OwnPathKeys(game.key, a_skin, a_rules.female)) {
-            groups.push_back({.keys = {std::move(key)}, .headNormalOnly = headNormal});
+        const auto bodyEnding{a_rules.beast ? std::nullopt : BodyEnding(a_slot)};
+
+        for (auto& key : Skin::Packs::OwnPathKeys(game.key, a_skin, a_rules.female, bodyEnding)) {
+            groups.push_back({.keys = {std::move(key)}});
+        }
+
+        if (a_faceHead && a_slot == Texture::kNormal && !a_rules.beast && !a_rules.ube &&
+            !a_rules.raceHeadNormal.empty() && Skin::Packs::ReadGamePath(a_rules.raceHeadNormal).kind != Kind::kOwn) {
+            for (auto& group : LookupKeys(a_rules.raceHeadNormal, a_skin, a_head, false, a_rules, a_slot)) {
+                groups.push_back(std::move(group));
+            }
         }
 
         return groups;
@@ -372,21 +386,24 @@ namespace {
     }
 
     struct Change {
-        RE::BSGeometry* geometry{nullptr};
-        RE::BSLightingShaderProperty* property{nullptr};
+        RE::NiPointer<RE::BSGeometry> geometry;
+        RE::NiPointer<RE::BSLightingShaderProperty> property;
         std::array<std::string, Texture::kTotal> targets;
         std::vector<std::pair<std::string, std::string>> swaps;
     };
 
     std::optional<Change> Plan(RE::Actor* a_actor, RE::BSGeometry* a_geometry, RE::BSLightingShaderProperty* a_property,
                                RE::BSLightingShaderMaterialBase* a_material, const Skin::Mix* a_mix,
-                               const Skin::PathRules& a_rules) {
+                               const Skin::PathRules& a_rules, const std::string_view a_faceName) {
         const bool face{a_material->GetFeature() == RE::BSShaderMaterial::Feature::kFaceGen};
         const bool skin{IsSkinMaterial(a_material)};
         const bool head{skin && IsOnHead(a_geometry, a_material)};
+        const std::string_view name{a_geometry->name.c_str()};
+        const bool faceHead{head &&
+                            ((!a_faceName.empty() && stl::cmp(name, a_faceName)) || name.starts_with("Face ["))};
         const auto* const base{a_actor->GetActorBase()};
         const float weight{base ? base->weight : 0.0f};
-        Change change{.geometry = a_geometry, .property = a_property};
+        Change change{.geometry = RE::NiPointer{a_geometry}, .property = RE::NiPointer{a_property}};
 
         for (const auto slot : swapSlots) {
             const auto path{GamePath(a_material, slot)};
@@ -403,8 +420,9 @@ namespace {
             }
 
             // Looked up by the game's original texture, so race folders still work after a swap
-            const auto keys{original.empty() ? KeyGroups{{.keys = {key}}} : LookupKeys(original, skin, head, a_rules)};
-            const auto found{a_mix ? FindTexture(*a_mix, slot, face, keys, weight) : Found{}};
+            const auto keys{original.empty() ? KeyGroups{{.keys = {key}}}
+                                             : LookupKeys(original, skin, head, faceHead, a_rules, slot)};
+            const auto found{a_mix ? FindTexture(*a_mix, slot, face || faceHead, keys, weight) : Found{}};
             const auto* const texture{found.texture};
             const std::string target{texture ? *texture : fromPack ? original : std::string{}};
 
@@ -449,14 +467,42 @@ namespace {
         }
 
         for (const auto& [packKey, original] : a_change.swaps) {
-            RememberSwap(a_actor->GetFormID(), a_change.geometry, packKey, original);
+            RememberSwap(a_actor->GetFormID(), a_change.geometry.get(), packKey, original);
         }
 
-        SwapMaterial(a_change.geometry, a_change.property, material, paths, changed);
+        SwapMaterial(a_change.geometry.get(), a_change.property.get(), material, paths, changed);
 
         return true;
     }
 }  // namespace
+
+RE::BSVisit::BSVisitControl Skin::VisitGeometries(
+    RE::NiAVObject* a_object, const std::function<RE::BSVisit::BSVisitControl(RE::BSGeometry*)>& a_visit) {
+    if (!a_object) return RE::BSVisit::BSVisitControl::kContinue;
+
+    if (auto* const geometry{a_object->AsGeometry()}) return a_visit(geometry);
+
+    auto* const node{a_object->AsNode()};
+
+    if (!node) return RE::BSVisit::BSVisitControl::kContinue;
+
+    std::vector<RE::NiPointer<RE::NiAVObject>> children;
+    children.reserve(node->GetChildren().size());
+
+    for (const auto& child : node->GetChildren()) {
+        if (child) {
+            children.push_back(child);
+        }
+    }
+
+    for (const auto& child : children) {
+        if (VisitGeometries(child.get(), a_visit) == RE::BSVisit::BSVisitControl::kStop) {
+            return RE::BSVisit::BSVisitControl::kStop;
+        }
+    }
+
+    return RE::BSVisit::BSVisitControl::kContinue;
+}
 
 std::uint32_t Skin::Apply(RE::Actor* a_actor, RE::NiAVObject* a_root, const Mix* a_mix, const PathRules& a_rules,
                           const std::string_view a_source) {
@@ -465,17 +511,19 @@ std::uint32_t Skin::Apply(RE::Actor* a_actor, RE::NiAVObject* a_root, const Mix*
     ++g_applyCount;
 
     const std::string_view skin{a_mix ? std::string_view{a_mix->name} : "their default skin"};
+    const auto* const face{GetFaceHeadPart(a_actor)};
+    const std::string_view faceName{face ? face->formEditorID.c_str() : ""};
     std::uint32_t materials{0};
     std::vector<Change> changes;
 
-    RE::BSVisit::TraverseScenegraphGeometries(a_root, [&](RE::BSGeometry* a_geometry) {
+    Skin::VisitGeometries(a_root, [&](RE::BSGeometry* a_geometry) {
         const auto [property, material]{LightingMaterial(a_geometry)};
 
         if (!material) return RE::BSVisit::BSVisitControl::kContinue;
 
         ++materials;
 
-        if (auto change{Plan(a_actor, a_geometry, property, material, a_mix, a_rules)}) {
+        if (auto change{Plan(a_actor, a_geometry, property, material, a_mix, a_rules, faceName)}) {
             changes.push_back(std::move(*change));
         }
 
@@ -560,7 +608,7 @@ Skin::SkinPaths Skin::ScanSkinPaths(RE::Actor* a_actor, RE::NiAVObject* a_root) 
     const auto* const face{GetFaceHeadPart(a_actor)};
     const std::string_view faceName{face ? face->formEditorID.c_str() : ""};
 
-    RE::BSVisit::TraverseScenegraphGeometries(a_root, [&](RE::BSGeometry* a_geometry) {
+    Skin::VisitGeometries(a_root, [&](RE::BSGeometry* a_geometry) {
         const auto [property, material]{LightingMaterial(a_geometry)};
 
         // The mouth is the teeth part, and UBE's (a FaceGen shader) uses textures from a !COR\Mouth folder
@@ -610,7 +658,7 @@ std::vector<std::string> Skin::WornKeys(RE::Actor* a_actor, bool (*a_isKey)(std:
 
     if (!root) return keys;
 
-    RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* a_geometry) {
+    Skin::VisitGeometries(root, [&](RE::BSGeometry* a_geometry) {
         const auto [property, material]{LightingMaterial(a_geometry)};
 
         if (!material || IsOverlay(a_geometry->name.c_str())) return RE::BSVisit::BSVisitControl::kContinue;
@@ -638,9 +686,36 @@ std::vector<std::string> Skin::WornKeys(RE::Actor* a_actor, bool (*a_isKey)(std:
     return keys;
 }
 
+std::string Skin::WornFaceNormal(RE::Actor* a_actor) {
+    auto* const root{a_actor ? a_actor->Get3D(false) : nullptr};
+    const auto* const face{root ? GetFaceHeadPart(a_actor) : nullptr};
+    const std::string_view faceName{face ? face->formEditorID.c_str() : ""};
+    std::string normal;
+
+    if (faceName.empty()) return normal;
+
+    Skin::VisitGeometries(root, [&](RE::BSGeometry* a_geometry) {
+        const auto [property, material]{LightingMaterial(a_geometry)};
+
+        if (!material || material->GetFeature() != RE::BSShaderMaterial::Feature::kFaceGen ||
+            !stl::cmp(std::string_view{a_geometry->name.c_str()}, faceName)) {
+            return RE::BSVisit::BSVisitControl::kContinue;
+        }
+
+        if (const auto path{GamePath(material, Texture::kNormal)}; !path.empty()) {
+            normal = ReadSource(a_actor->GetFormID(), a_geometry, path.c_str(), Packs::ToPackKey(path)).original;
+        }
+
+        return RE::BSVisit::BSVisitControl::kStop;
+    });
+
+    return normal;
+}
+
 const Skin::Packs::Pack* Skin::FaceNormalPack(const Mix& a_mix, const std::string_view a_gameNormal,
                                               const PathRules& a_rules) {
     // Only which pack gives it, head normal maps have no weight steps
-    return FindTexture(a_mix, Texture::kNormal, true, LookupKeys(std::string{a_gameNormal}, true, true, a_rules), 0.0f)
+    return FindTexture(a_mix, Texture::kNormal, true,
+                       LookupKeys(std::string{a_gameNormal}, true, true, true, a_rules, Texture::kNormal), 0.0f)
         .pack;
 }

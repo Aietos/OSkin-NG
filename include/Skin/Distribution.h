@@ -55,6 +55,7 @@ namespace Skin::Distribution {
         kWeight,
         kVampire,
         kPreset,
+        kBaseSkin,
         kChance,
         kNoSkin,  // none of its skins fits their sex and body
         kNotNamed

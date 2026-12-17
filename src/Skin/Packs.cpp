@@ -713,14 +713,14 @@ bool Skin::Packs::IsFemaleGenitalKey(const std::string_view a_key) {
            (file.starts_with("female") && file.contains("genital"));
 }
 
-// SOS and TNG, and the add-ons with their own folders (TRX for men and futa, ERF)
+// SOS and TNG, and the add-ons with their own folders (TRX for men and futa, ERF, BnP's addons)
 bool Skin::Packs::IsMaleGenitalKey(const std::string_view a_key) {
     const auto file{FileName(a_key)};
 
     if (IsFemaleGenitalKey(a_key)) return false;
 
     return a_key.starts_with("sos\\") || a_key.starts_with(trxPrefix) || a_key.starts_with("erf_futanari\\") ||
-           file.contains("genital") || file.contains("schlong") || file.contains("shlong");
+           a_key.contains("dicks\\") || file.contains("genital") || file.contains("schlong") || file.contains("shlong");
 }
 
 bool Skin::Packs::IsGenitalKey(const std::string_view a_key) {
@@ -901,8 +901,30 @@ Skin::Packs::GamePath Skin::Packs::ReadGamePath(const std::string_view a_texture
     return {.key = std::string{key}, .kind = PathKind::kOwn};
 }
 
-std::vector<std::string> Skin::Packs::OwnPathKeys(const std::string_view a_key, const bool a_skin,
-                                                  const bool a_female) {
+namespace {
+    std::optional<std::string> GameBodyName(const std::string_view a_key, const std::string_view a_file,
+                                            const std::string_view a_sex, const std::string_view a_ending) {
+        if (!a_file.ends_with(".dds") || Skin::Packs::IsGenitalKey(a_key)) return std::nullopt;
+
+        for (const std::string_view part : {"body", "hands"}) {
+            const auto prefix{std::format("{}{}", a_sex, part)};
+
+            if (!a_file.starts_with(prefix)) continue;
+
+            const auto rest{a_file.substr(prefix.size())};
+
+            // Already the game's name, or one of its weight steps
+            if (rest.starts_with('_') && ReadStep(rest)) return std::nullopt;
+
+            return std::format("{}_1{}.dds", prefix, a_ending);
+        }
+
+        return std::nullopt;
+    }
+}  // namespace
+
+std::vector<std::string> Skin::Packs::OwnPathKeys(const std::string_view a_key, const bool a_skin, const bool a_female,
+                                                  const std::optional<std::string_view> a_bodyEnding) {
     const auto slash{a_key.rfind('\\')};
     const auto file{slash == std::string_view::npos ? a_key : a_key.substr(slash + 1)};
 
@@ -915,6 +937,10 @@ std::vector<std::string> Skin::Packs::OwnPathKeys(const std::string_view a_key, 
 
     const auto sexKeys = [&](const std::string_view a_sex) {
         std::vector<std::string> keys{std::format("{}\\{}", a_sex, file)};
+
+        if (auto game{a_bodyEnding ? GameBodyName(a_key, file, a_sex, *a_bodyEnding) : std::nullopt}) {
+            keys.push_back(std::format("{}\\{}", a_sex, *game));
+        }
 
         // Every human, elf and orc head is the same mesh, only the Orcs' head normal map has its own name
         if (file == std::format("{}headorc_msn.dds", a_sex)) {

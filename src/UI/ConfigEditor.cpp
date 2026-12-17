@@ -104,6 +104,7 @@ namespace {
         int weightMax{100};
         int vampire{0};
         std::vector<std::string> presets;
+        std::vector<std::string> baseSkins;
         float chance{100.0f};
         bool gameSkin{false};
         std::vector<std::string> skins;
@@ -280,7 +281,8 @@ namespace {
                                          {"oskin_rule_keywords", &rule.keywords},
                                          {"oskin_rule_voice_types", &rule.voiceTypes},
                                          {"oskin_rule_plugins", &rule.plugins},
-                                         {"oskin_rule_presets", &rule.presets}}) {
+                                         {"oskin_rule_presets", &rule.presets},
+                                         {"oskin_rule_base_skins", &rule.baseSkins}}) {
             if (!names->empty()) {
                 parts.push_back(Translate(key, Join(*names)));
             }
@@ -338,18 +340,19 @@ namespace {
     std::pair<std::string, std::string> EntryParts(const Target a_target, const Parser::EntryRef& a_ref) {
         if (IsRecord(a_target)) {
             const auto* const form{UI::Lookups::FindRecord(a_ref.plugin, a_ref.entry)};
-            const std::string_view name{form && form->GetName() ? form->GetName() : ""};
+            const std::string name{form ? UI::Util::GameText(form->GetName()) : std::string{}};
             const auto where{std::format("{}, {}", a_ref.plugin, a_ref.entry)};
 
             if (!form) return {where, Translate("oskin_editor_not_found")};
 
-            return {std::string{name.empty() ? "?" : name}, where};
+            return {name.empty() ? "?" : name, where};
         }
 
         if (a_target == Target::kFaction || a_target == Target::kRace || a_target == Target::kClass) {
-            if (const auto* const form{RE::TESForm::LookupByEditorID(a_ref.entry)};
-                form && form->GetName() && *form->GetName() && a_ref.entry != form->GetName()) {
-                return {a_ref.entry, form->GetName()};
+            if (const auto* const form{RE::TESForm::LookupByEditorID(a_ref.entry)}) {
+                if (auto name{UI::Util::FormFullName(form)}; !name.empty() && name != a_ref.entry) {
+                    return {a_ref.entry, std::move(name)};
+                }
             }
         }
 
@@ -705,7 +708,8 @@ namespace {
 
             if (!fromActor.empty()) {
                 VerticalSpace(0.2f);
-                TextColored(kGoldText, Translate("oskin_editor_from_npc", a_actor->GetDisplayFullName()));
+                TextColored(kGoldText,
+                            Translate("oskin_editor_from_npc", UI::Util::GameText(a_actor->GetDisplayFullName())));
                 ImGuiMCP::Indent();
 
                 const float height{lineHeight * static_cast<float>((std::min)(fromActor.size(), std::size_t{5}))};
@@ -2332,6 +2336,7 @@ namespace {
         g_rule.plugins = ToItems(Kind::kPlugin, rule.plugins);
         g_rule.vampire = !rule.vampire ? 0 : *rule.vampire ? 1 : 2;
         g_rule.presets = rule.presets;
+        g_rule.baseSkins = rule.baseSkins;
         g_rule.chance = rule.chance.value_or(100.0f);
         g_rule.gameSkin = rule.gameSkin;
         g_rule.skins = rule.skins;
@@ -2477,6 +2482,10 @@ namespace {
             value.AddMember("obodyPreset", texts(g_rule.presets), allocator);
         }
 
+        if (!g_rule.baseSkins.empty()) {
+            value.AddMember("baseSkin", texts(g_rule.baseSkins), allocator);
+        }
+
         if (g_rule.chance < 100.0f) {
             if (const auto whole{std::round(g_rule.chance)}; whole == g_rule.chance) {
                 value.AddMember("chance", static_cast<int>(whole), allocator);
@@ -2520,6 +2529,11 @@ namespace {
 
         if (!g_rule.wholeSkin && std::ranges::none_of(g_rule.parts, std::identity{})) {
             g_state.message = Translate("oskin_rule_need_part");
+            return;
+        }
+
+        if (g_rule.wholeSkin && !g_rule.baseSkins.empty()) {
+            g_state.message = Translate("oskin_rule_base_skin_whole");
             return;
         }
 
@@ -2584,6 +2598,8 @@ namespace {
                 return "oskin_rule_miss_vampire";
             case Miss::kPreset:
                 return "oskin_rule_miss_preset";
+            case Miss::kBaseSkin:
+                return "oskin_rule_miss_base_skin";
             case Miss::kChance:
                 return "oskin_rule_miss_chance";
             case Miss::kNoSkin:
@@ -2694,7 +2710,8 @@ namespace {
                                 Translate("oskin_rule_vampire"),    Translate("oskin_rule_presets_label"),
                                 Translate("oskin_rule_gives"),      Translate("oskin_editor_skins"),
                                 Translate("oskin_rule_except"),     Translate("oskin_rule_keyword"),
-                                Translate("oskin_rule_voice_type"), Translate("oskin_rule_chance_label")};
+                                Translate("oskin_rule_voice_type"), Translate("oskin_rule_chance_label"),
+                                Translate("oskin_rule_base_skin")};
         float labelWidth{ImGuiMCP::CalcTextSize(clearLabel.c_str()).x + ImGuiMCP::GetStyle()->FramePadding.x * 2.0f};
 
         for (const auto& label : labels) {
@@ -2858,6 +2875,16 @@ namespace {
             }
         }
 
+        const bool wholeWithBase{g_rule.wholeSkin && !g_rule.baseSkins.empty()};
+
+        if (!g_rule.wholeSkin || wholeWithBase) {
+            pickSkins(labels[18], "##OSkinRuleBaseSkins", g_rule.baseSkins);
+
+            ImGuiMCP::SetCursorPosX(labelWidth);
+            TextColored(wholeWithBase ? kWarningText : kHintText,
+                        Translate(wholeWithBase ? "oskin_rule_base_skin_whole" : "oskin_rule_base_skin_hint"));
+        }
+
         label(labels[17]);
         ImGuiMCP::SetNextItemWidth(-FLT_MIN);
         ImGuiMCP::DragFloat("##OSkinRuleChance", &g_rule.chance, 0.5f, 0.0f, 100.0f, "%.0f%%",
@@ -2882,13 +2909,14 @@ namespace {
             }
         }
 
-        if (a_actor && (g_rule.gameSkin || g_rule.allSkins || !g_rule.skins.empty())) {
+        if (a_actor && !wholeWithBase && (g_rule.gameSkin || g_rule.allSkins || !g_rule.skins.empty())) {
             const auto value{RuleValue()};
             const auto miss{Skin::Distribution::CheckRule(Parser::ParseRule(g_rule.name, value), a_actor)};
             const bool fits{miss == Skin::Distribution::RuleMiss::kNone};
 
             VerticalSpace(0.4f);
-            TextColored(fits ? kSuccessText : kHintText, Translate(MissKey(miss), a_actor->GetDisplayFullName()));
+            TextColored(fits ? kSuccessText : kHintText,
+                        Translate(MissKey(miss), UI::Util::GameText(a_actor->GetDisplayFullName())));
         }
 
         VerticalSpace(0.4f);
